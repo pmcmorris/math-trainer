@@ -1,0 +1,32 @@
+# Set default behavior to automatically normalize line endings to LF
+* text=auto eol=lf
+
+# Explicitly enforce LF on Unix/Linux/macOS scripts and build wrappers
+# (Prevents bash/Docker errors on Windows machines)
+*.sh text eol=lf
+*.bash text eol=lf
+Dockerfile text eol=lf
+
+# Explicitly enforce CRLF on Windows-specific scripts
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Denote binary files so Git never modifies their contents or shows text diffs
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.pdf binary
+*.zip binary
+*.tar.gz binary
+*.exe binary
+*.dll binary
+*.so binary
+*.dylib binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
