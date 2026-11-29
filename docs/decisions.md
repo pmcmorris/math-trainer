@@ -23,7 +23,7 @@ All crate versions should be managed in the central workspace whenever practical
 
 ### Use Axum for http routing and request handling for all services
 
-### Use Darkstar for reactive web UI
+### Use Datastar for reactive web UI
 The server renders HTML and pushes updates to the browser over server-sent events (SSE).
 Client-side behavior is declared with Datastar `data-*` attributes rather than custom JavaScript.
 
