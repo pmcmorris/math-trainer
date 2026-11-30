@@ -1,0 +1,38 @@
+.score { font-size: 1.25rem; color: var(--text-muted); margin: 0.25rem 0; }
+.score span { color: var(--text); font-variant-numeric: tabular-nums; }
+.card {
+    width: fit-content;
+    margin: 2rem auto;
+    padding: 2rem 3rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 1rem;
+    box-shadow: 0 10px 30px hsl(222 60% 3% / 0.5);
+}
+.question {
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    column-gap: 0.3em;
+    justify-items: center;
+    align-items: center;
+    font-size: 3rem;
+    font-family: monospace;
+    line-height: 1.2;
+}
+.bar {
+    grid-column: 1 / -1;
+    justify-self: stretch;
+    border-top: 3px solid currentColor;
+    margin: 0.1em 0 0.2em;
+}
+.answer {
+    box-sizing: border-box;
+    width: 1.2em;
+    height: 1.2em;
+    border: 2px solid var(--accent);
+    border-radius: 0.2em;
+    background: var(--bg);
+    text-align: center;
+    line-height: calc(1.2em - 4px);
+}
+.answer.wrong { color: var(--error); }

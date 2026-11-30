@@ -40,6 +40,7 @@ pub fn router() -> Router {
         .route("/lessons/random", get(lesson_random))
         .route("/lessons/random/key", post(lesson_random_key))
         .route("/assets/datastar.js", get(datastar_js))
+        .route("/assets/style-question.css", get(style_question_css))
 }
 
 /// The bundled Datastar client.
@@ -47,6 +48,14 @@ async fn datastar_js() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/javascript")],
         include_str!("../../../assets/datastar.js"),
+    )
+}
+
+/// Styles for the question on lesson pages.
+async fn style_question_css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css")],
+        include_str!("../../../assets/style-question.css"),
     )
 }
 
@@ -171,7 +180,7 @@ async fn lesson_random(jar: CookieJar) -> Response {
         html! {
             // One level below the service root.
             script type="module" src="../assets/datastar.js" {}
-            style { (PreEscaped(QUESTION_CSS)) }
+            link rel="stylesheet" href="../assets/style-question.css";
             h1 { "Lesson: Random" }
             div
                 data-signals=(signals.to_string())
@@ -201,47 +210,6 @@ async fn lesson_random(jar: CookieJar) -> Response {
     )
     .into_response()
 }
-
-const QUESTION_CSS: &str = "
-.score { font-size: 1.25rem; color: var(--text-muted); margin: 0.25rem 0; }
-.score span { color: var(--text); font-variant-numeric: tabular-nums; }
-.card {
-    width: fit-content;
-    margin: 2rem auto;
-    padding: 2rem 3rem;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 1rem;
-    box-shadow: 0 10px 30px hsl(222 60% 3% / 0.5);
-}
-.question {
-    display: inline-grid;
-    grid-template-columns: auto auto;
-    column-gap: 0.3em;
-    justify-items: center;
-    align-items: center;
-    font-size: 3rem;
-    font-family: monospace;
-    line-height: 1.2;
-}
-.bar {
-    grid-column: 1 / -1;
-    justify-self: stretch;
-    border-top: 3px solid currentColor;
-    margin: 0.1em 0 0.2em;
-}
-.answer {
-    box-sizing: border-box;
-    width: 1.2em;
-    height: 1.2em;
-    border: 2px solid var(--accent);
-    border-radius: 0.2em;
-    background: var(--bg);
-    text-align: center;
-    line-height: calc(1.2em - 4px);
-}
-.answer.wrong { color: var(--error); }
-";
 
 /// A key press on the random lesson page, along with the question it answers.
 #[derive(Deserialize)]
