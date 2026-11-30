@@ -32,6 +32,7 @@ pub fn router() -> Router {
     Router::new()
         .route("/", get(welcome).post(select_student))
         .route("/lessons", get(lessons))
+        .route("/lessons/random", get(lesson_random))
 }
 
 /// Welcome page listing the students to choose from.
@@ -82,6 +83,25 @@ async fn lessons(jar: CookieJar) -> Response {
         "Lessons",
         html! {
             p { "student-id: \"" (student.id) "\"" }
+            ul {
+                // Relative to the lessons page, which has no trailing slash.
+                li { a href="lessons/random" { "Random" } }
+            }
+        },
+    )
+    .into_response()
+}
+
+/// Random lesson page. Stub until the lesson exists.
+async fn lesson_random(jar: CookieJar) -> Response {
+    if current_student(&jar).is_none() {
+        // One level below the welcome page.
+        return Redirect::to("../").into_response();
+    }
+    page(
+        "Random",
+        html! {
+            h1 { "Random" }
         },
     )
     .into_response()
