@@ -1,12 +1,17 @@
+use std::convert::Infallible;
+use std::time::Duration;
+
 use axum::{
     Form, Router,
-    http::StatusCode,
-    response::{IntoResponse, Redirect, Response},
-    routing::get,
+    http::{StatusCode, header},
+    response::{IntoResponse, Redirect, Response, Sse, sse::Event},
+    routing::{get, post},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
-use maud::{DOCTYPE, Markup, html};
+use datastar::{axum::ReadSignals, prelude::PatchSignals};
+use maud::{DOCTYPE, Markup, PreEscaped, html};
 use serde::Deserialize;
+use serde_json::json;
 
 /// Name of the cookie that identifies the current student.
 const STUDENT_COOKIE: &str = "student-id";
@@ -33,6 +38,16 @@ pub fn router() -> Router {
         .route("/", get(welcome).post(select_student))
         .route("/lessons", get(lessons))
         .route("/lessons/random", get(lesson_random))
+        .route("/lessons/random/key", post(lesson_random_key))
+        .route("/assets/datastar.js", get(datastar_js))
+}
+
+/// The bundled Datastar client.
+async fn datastar_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript")],
+        include_str!("../../../assets/datastar.js"),
+    )
 }
 
 /// Welcome page listing the students to choose from.
@@ -92,18 +107,109 @@ async fn lessons(jar: CookieJar) -> Response {
     .into_response()
 }
 
-/// Random lesson page. Stub until the lesson exists.
+/// How long a correct answer stays on screen before the next question.
+const SHOW_ANSWER_FOR: Duration = Duration::from_millis(500);
+
+/// Picks a random addition question `x + y` where x, y and the sum are all single digits.
+fn random_question() -> (u8, u8) {
+    loop {
+        let x = rand::random_range(0..=9);
+        let y = rand::random_range(0..=9);
+        if x + y <= 9 {
+            return (x, y);
+        }
+    }
+}
+
+/// Random lesson page: asks an addition question and waits for the answer digit to be typed.
 async fn lesson_random(jar: CookieJar) -> Response {
     if current_student(&jar).is_none() {
         // One level below the welcome page.
         return Redirect::to("../").into_response();
     }
+    let (x, y) = random_question();
+    let signals = json!({ "x": x, "y": y, "answer": "", "sending": false });
+    // Every key press is sent to the server, except while a request is in flight,
+    // which covers the time a correct answer is shown. The URL is relative to this page.
+    let on_keydown = "$sending || @post('random/key', {payload: {\
+        x: $x, y: $y, key: evt.key, code: evt.code, \
+        shift: evt.shiftKey, ctrl: evt.ctrlKey, alt: evt.altKey, meta: evt.metaKey, \
+        repeat: evt.repeat}})";
     page(
         "Random",
         html! {
+            // One level below the service root.
+            script type="module" src="../assets/datastar.js" {}
+            style { (PreEscaped(QUESTION_CSS)) }
             h1 { "Random" }
+            div."question"
+                data-signals=(signals.to_string())
+                "data-indicator:sending"
+                "data-on:keydown__window"=(on_keydown)
+            {
+                span data-text="$x" { (x) }
+                " + "
+                span data-text="$y" { (y) }
+                " = "
+                span."answer" data-text="$answer" {}
+            }
         },
     )
+    .into_response()
+}
+
+const QUESTION_CSS: &str = "
+.question { font-size: 3rem; font-family: monospace; }
+.answer {
+    display: inline-block;
+    width: 1.2em;
+    height: 1.2em;
+    border: 2px solid currentColor;
+    text-align: center;
+    vertical-align: middle;
+    line-height: 1.2em;
+}
+";
+
+/// A key press on the random lesson page, along with the question it answers.
+#[derive(Deserialize)]
+#[allow(dead_code)] // The key details beyond `key` are received but not used yet.
+struct State {
+    // Question state
+    x: u8,
+    y: u8,
+    // Key press state
+    key: String,
+    code: String,
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    meta: bool,
+    repeat: bool,
+}
+
+/// Checks a key press. A correct digit is shown briefly, then a new question is sent.
+/// Anything else is ignored.
+async fn lesson_random_key(jar: CookieJar, ReadSignals(state): ReadSignals<State>) -> Response {
+    if current_student(&jar).is_none() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if state.x > 9 || state.y > 9 || state.x + state.y > 9 {
+        return (StatusCode::BAD_REQUEST, "invalid question").into_response();
+    }
+    let correct = state.key == (state.x + state.y).to_string();
+    Sse::new(async_stream::stream! {
+        if correct {
+            yield Ok::<_, Infallible>(Event::from(PatchSignals::new(
+                json!({ "answer": state.key }).to_string(),
+            )));
+            tokio::time::sleep(SHOW_ANSWER_FOR).await;
+            let (x, y) = random_question();
+            yield Ok(Event::from(PatchSignals::new(
+                json!({ "x": x, "y": y, "answer": "" }).to_string(),
+            )));
+        }
+    })
     .into_response()
 }
 
