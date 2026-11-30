@@ -9,7 +9,7 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use datastar::{axum::ReadSignals, prelude::PatchSignals};
-use maud::{DOCTYPE, Markup, PreEscaped, html};
+use maud::{DOCTYPE, Markup, html};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -41,6 +41,7 @@ pub fn router() -> Router {
         .route("/lessons/random/key", post(lesson_random_key))
         .route("/assets/datastar.js", get(datastar_js))
         .route("/assets/style-question.css", get(style_question_css))
+        .route("/assets/style-site.css", get(style_site_css))
 }
 
 /// The bundled Datastar client.
@@ -59,9 +60,18 @@ async fn style_question_css() -> impl IntoResponse {
     )
 }
 
+/// Styles shared by every page: a dark color scheme with a blue hue.
+async fn style_site_css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css")],
+        include_str!("../../../assets/style-site.css"),
+    )
+}
+
 /// Welcome page listing the students to choose from.
 async fn welcome() -> Markup {
     page(
+        "./",
         "Math Trainer",
         html! {
             h1 { "Welcome to Math Trainer" }
@@ -104,6 +114,7 @@ async fn lessons(jar: CookieJar) -> Response {
         return Redirect::to("./").into_response();
     };
     page(
+        "./",
         "Lessons",
         html! {
             p { "student-id: \"" (student.id) "\"" }
@@ -175,12 +186,14 @@ async fn lesson_random(jar: CookieJar) -> Response {
         key: evt.key, code: evt.code, \
         shift: evt.shiftKey, ctrl: evt.ctrlKey, alt: evt.altKey, meta: evt.metaKey, \
         repeat: evt.repeat}})";
+    // One level below the service root.
+    let root = "../";
     page(
+        root,
         "Random",
         html! {
-            // One level below the service root.
-            script type="module" src="../assets/datastar.js" {}
-            link rel="stylesheet" href="../assets/style-question.css";
+            script type="module" src={ (root) "assets/datastar.js" } {}
+            link rel="stylesheet" href={ (root) "assets/style-question.css" };
             h1."lesson-title" { "Lesson: Random" }
             div
                 data-signals=(signals.to_string())
@@ -304,43 +317,11 @@ fn current_student(jar: &CookieJar) -> Option<&'static Student> {
         .and_then(|cookie| find_student(cookie.value()))
 }
 
-/// Styles shared by every page: a dark color scheme with a blue hue.
-const SITE_CSS: &str = "
-:root {
-    color-scheme: dark;
-    --bg: hsl(222 45% 9%);
-    --surface: hsl(220 38% 17%);
-    --border: hsl(218 35% 27%);
-    --text: hsl(215 35% 92%);
-    --text-muted: hsl(215 20% 65%);
-    --accent: hsl(212 95% 65%);
-    --error: hsl(0 85% 66%);
-}
-body {
-    max-width: 40rem;
-    margin: 0 auto;
-    padding: 2rem 1.5rem;
-    background: var(--bg);
-    color: var(--text);
-    font-family: system-ui, sans-serif;
-}
-h1 { font-weight: 600; letter-spacing: -0.01em; }
-a { color: var(--accent); }
-ul { padding: 0; list-style: none; }
-li { margin: 0.5rem 0; }
-button {
-    padding: 0.6rem 1.4rem;
-    font: inherit;
-    color: var(--text);
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 0.5rem;
-    cursor: pointer;
-}
-button:hover { border-color: var(--accent); }
-";
-
-fn page(title: &str, body: Markup) -> Markup {
+/// Wraps a page body in the shared document layout.
+///
+/// `root` is the relative URL from the page to the service root, such as `./` or `../`,
+/// since URLs sent to the browser must never be root-absolute.
+fn page(root: &str, title: &str, body: Markup) -> Markup {
     html! {
         (DOCTYPE)
         html lang="en" {
@@ -348,7 +329,7 @@ fn page(title: &str, body: Markup) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) }
-                style { (PreEscaped(SITE_CSS)) }
+                link rel="stylesheet" href={ (root) "assets/style-site.css" };
             }
             body { (body) }
         }
