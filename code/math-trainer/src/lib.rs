@@ -22,14 +22,38 @@ struct Student {
     name: &'static str,
 }
 
-/// The students available for selection. Only the guest student is supported for now.
-const STUDENTS: &[Student] = &[Student {
+/// The registered students available for selection. Hardcoded until students are stored.
+const STUDENTS: &[Student] = &[
+    Student {
+        id: "patrick",
+        name: "Patrick",
+    },
+    Student {
+        id: "erin",
+        name: "Erin",
+    },
+    Student {
+        id: "orion",
+        name: "Orion",
+    },
+    Student {
+        id: "loxley",
+        name: "Loxley",
+    },
+];
+
+/// Stands in for a student when practicing without a registered student.
+const GUEST: Student = Student {
     id: "guest",
     name: "Guest",
-}];
+};
 
+/// Finds a registered student, or the guest, by id.
 fn find_student(id: &str) -> Option<&'static Student> {
-    STUDENTS.iter().find(|student| student.id == id)
+    STUDENTS
+        .iter()
+        .chain(std::iter::once(&GUEST))
+        .find(|student| student.id == id)
 }
 
 /// Builds the service router.
@@ -74,6 +98,8 @@ async fn style_site_css() -> impl IntoResponse {
 /// when no one is signed in.
 async fn welcome(jar: CookieJar) -> Markup {
     let student = current_student(&jar);
+    let mut students: Vec<&Student> = STUDENTS.iter().collect();
+    students.sort_by_key(|student| student.name);
     page(
         Layout {
             root: "./",
@@ -83,18 +109,24 @@ async fn welcome(jar: CookieJar) -> Markup {
             ..Layout::default()
         },
         html! {
-            h1 { "Welcome to Math Trainer" }
-            @if let Some(student) = student {
-                p { "Welcome back, " (student.name) "!" }
-                p { a href="lessons" { "Go to lessons" } }
-            } @else {
-                p { "Who is practicing today?" }
-                form method="post" action="./" {
-                    ul {
-                        @for student in STUDENTS {
-                            li {
-                                button type="submit" name="student" value=(student.id) { (student.name) }
+            div."welcome" {
+                h1 { "Welcome to Math Trainer" }
+                @if let Some(student) = student {
+                    p { "Welcome back, " (student.name) "!" }
+                    p { a href="lessons" { "Go to lessons" } }
+                } @else {
+                    p { "Who is practicing today?" }
+                    form."choices" method="post" action="./" {
+                        ul {
+                            @for student in students {
+                                li {
+                                    button type="submit" name="student" value=(student.id) { (student.name) }
+                                }
                             }
+                        }
+                        // Not a registered student, so always last and set apart.
+                        div."guest" {
+                            button type="submit" name="student" value=(GUEST.id) { (GUEST.name) }
                         }
                     }
                 }
@@ -169,9 +201,9 @@ async fn lessons(jar: CookieJar) -> Response {
             ..Layout::default()
         },
         html! {
-            ul {
+            ul."choices" {
                 // Relative to the lessons page, which has no trailing slash.
-                li { a href="lessons/random" { "Random" } }
+                li { a."button" href="lessons/random" { "Random" } }
             }
         },
     )

@@ -81,6 +81,12 @@ main {
 }
 .menu a:hover,
 .menu button:hover { background: var(--border); }
+.welcome { text-align: center; }
+/* A centered column of equal, wide buttons; narrower on small screens. */
+.choices { width: min(20rem, 100%); margin: 0 auto; }
+.choices button,
+.choices .button { display: block; width: 100%; }
+.guest { margin-top: 2rem; }
 .details { display: grid; grid-template-columns: auto 1fr; gap: 0.5rem 1.5rem; }
 .details dt { color: var(--text-muted); }
 .details dd { margin: 0; }
@@ -88,7 +94,15 @@ h1 { font-weight: 600; letter-spacing: -0.01em; }
 a { color: var(--accent); }
 ul { padding: 0; list-style: none; }
 li { margin: 0.5rem 0; }
-button {
+/* A link that looks like a button. */
+.button {
+    display: inline-block;
+    box-sizing: border-box;
+    text-align: center;
+    text-decoration: none;
+}
+button,
+.button {
     padding: 0.6rem 1.4rem;
     font: inherit;
     color: var(--text);
@@ -97,4 +111,5 @@ button {
     border-radius: 0.5rem;
     cursor: pointer;
 }
-button:hover { border-color: var(--accent); }
+button:hover,
+.button:hover { border-color: var(--accent); }
