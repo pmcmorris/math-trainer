@@ -179,7 +179,7 @@ async fn lessons(jar: CookieJar) -> Response {
 }
 
 /// How long a correct answer stays on screen before the next question.
-const SHOW_ANSWER_FOR: Duration = Duration::from_millis(500);
+const SHOW_ANSWER_FOR: Duration = Duration::from_millis(400);
 
 /// How long a wrong key stays on screen, in red, before the box is cleared.
 const SHOW_WRONG_FOR: Duration = Duration::from_millis(100);
