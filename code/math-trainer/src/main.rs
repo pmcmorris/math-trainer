@@ -7,7 +7,7 @@ use tokio::net::TcpListener;
 #[derive(Parser)]
 struct Args {
     /// Address and port to listen on.
-    #[arg(long, default_value = "127.0.0.1:3000")]
+    #[arg(long, default_value = "0.0.0.0:4000")]
     addr: SocketAddr,
 }
 
