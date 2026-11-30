@@ -70,24 +70,31 @@ async fn style_site_css() -> impl IntoResponse {
     )
 }
 
-/// Welcome page listing the students to choose from.
+/// Welcome page. Welcomes back the current student, or lists the students to choose from
+/// when no one is signed in.
 async fn welcome(jar: CookieJar) -> Markup {
+    let student = current_student(&jar);
     page(
         Layout {
             root: "./",
             title: "Math Trainer",
             crumbs: &[HOME],
-            student: current_student(&jar),
+            student,
             ..Layout::default()
         },
         html! {
             h1 { "Welcome to Math Trainer" }
-            p { "Who is practicing today?" }
-            form method="post" action="./" {
-                ul {
-                    @for student in STUDENTS {
-                        li {
-                            button type="submit" name="student" value=(student.id) { (student.name) }
+            @if let Some(student) = student {
+                p { "Welcome back, " (student.name) "!" }
+                p { a href="lessons" { "Go to lessons" } }
+            } @else {
+                p { "Who is practicing today?" }
+                form method="post" action="./" {
+                    ul {
+                        @for student in STUDENTS {
+                            li {
+                                button type="submit" name="student" value=(student.id) { (student.name) }
+                            }
                         }
                     }
                 }
@@ -101,7 +108,8 @@ struct SelectStudent {
     student: String,
 }
 
-/// Records the selected student in a cookie and sends them to the lessons page.
+/// Records the selected student in a cookie and returns to the welcome page,
+/// which then welcomes them back.
 async fn select_student(jar: CookieJar, Form(form): Form<SelectStudent>) -> Response {
     let Some(student) = find_student(&form.student) else {
         return (StatusCode::BAD_REQUEST, "unknown student").into_response();
@@ -112,7 +120,7 @@ async fn select_student(jar: CookieJar, Form(form): Form<SelectStudent>) -> Resp
     let cookie = Cookie::build((STUDENT_COOKIE, student.id))
         .http_only(true)
         .same_site(SameSite::Lax);
-    (jar.add(cookie), Redirect::to("lessons")).into_response()
+    (jar.add(cookie), Redirect::to("./")).into_response()
 }
 
 /// Signs the current student out and returns to the welcome page.
