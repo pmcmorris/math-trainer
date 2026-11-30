@@ -113,6 +113,17 @@ const SHOW_ANSWER_FOR: Duration = Duration::from_millis(500);
 /// How long a wrong key stays on screen, in red, before the box is cleared.
 const SHOW_WRONG_FOR: Duration = Duration::from_millis(100);
 
+/// Points for a correct answer with no mistakes, by how long it took in milliseconds.
+fn points_for(elapsed_ms: f64) -> u32 {
+    match elapsed_ms {
+        t if t < 250.0 => 5,
+        t if t < 500.0 => 4,
+        t if t < 1000.0 => 3,
+        t if t < 2000.0 => 2,
+        _ => 1,
+    }
+}
+
 /// Picks a random addition question `x + y` where x, y and the sum are all single digits.
 fn random_question() -> (u8, u8) {
     loop {
@@ -131,11 +142,28 @@ async fn lesson_random(jar: CookieJar) -> Response {
         return Redirect::to("../").into_response();
     }
     let (x, y) = random_question();
-    let signals = json!({ "x": x, "y": y, "answer": "", "wrong": false, "sending": false });
+    let signals = json!({
+        "x": x,
+        "y": y,
+        // Number of the current question, counting from 1. It changes with every new
+        // question, even when x and y repeat, which restarts the timer.
+        "question": 1,
+        "askedAt": 0,
+        "mistake": false,
+        "score": 0,
+        "lastAward": "",
+        "answer": "",
+        "wrong": false,
+        "sending": false,
+    });
+    // Start timing whenever a new question appears.
+    let on_question = "$question; $askedAt = performance.now()";
     // Every key press is sent to the server, except while a request is in flight,
     // which covers the time a correct answer or a wrong key is shown. The URL is relative to this page.
     let on_keydown = "$sending || @post('random/key', {payload: {\
-        x: $x, y: $y, key: evt.key, code: evt.code, \
+        question: $question, x: $x, y: $y, mistake: $mistake, score: $score, \
+        elapsed: performance.now() - $askedAt, \
+        key: evt.key, code: evt.code, \
         shift: evt.shiftKey, ctrl: evt.ctrlKey, alt: evt.altKey, meta: evt.metaKey, \
         repeat: evt.repeat}})";
     page(
@@ -144,17 +172,25 @@ async fn lesson_random(jar: CookieJar) -> Response {
             // One level below the service root.
             script type="module" src="../assets/datastar.js" {}
             style { (PreEscaped(QUESTION_CSS)) }
-            h1 { "Random" }
-            div."question"
+            h1 { "Lesson: Random" }
+            div
                 data-signals=(signals.to_string())
                 "data-indicator:sending"
+                data-effect=(on_question)
                 "data-on:keydown__window"=(on_keydown)
             {
+                p."score" { "Question " span data-text="$question" { "1" } }
+                p."score" {
+                    "Score: " span data-text="$score" { "0" }
+                    " " span data-text="$lastAward" {}
+                }
+                div."question" {
                 span data-text="$x" { (x) }
                 " + "
                 span data-text="$y" { (y) }
                 " = "
                 span."answer" data-text="$answer" "data-class:wrong"="$wrong" {}
+                }
             }
         },
     )
@@ -162,6 +198,7 @@ async fn lesson_random(jar: CookieJar) -> Response {
 }
 
 const QUESTION_CSS: &str = "
+.score { font-size: 1.5rem; font-family: monospace; }
 .question { font-size: 3rem; font-family: monospace; }
 .answer {
     display: inline-block;
@@ -182,6 +219,14 @@ struct State {
     // Question state
     x: u8,
     y: u8,
+    /// Number of the current question, counting from 1.
+    question: u32,
+    /// Whether a wrong key has been pressed for this question.
+    mistake: bool,
+    // Score state
+    score: u32,
+    /// Milliseconds from the question appearing to this key press, measured by the browser.
+    elapsed: f64,
     // Key press state
     key: String,
     code: String,
@@ -192,8 +237,9 @@ struct State {
     repeat: bool,
 }
 
-/// Checks a key press. A correct digit is shown briefly, then a new question is sent.
-/// Any other printable character is shown briefly in red, then cleared.
+/// Checks a key press. A correct digit is shown briefly with the points it earned,
+/// then a new question is sent. Any other printable character is shown briefly in red,
+/// then cleared, and forfeits the points for the question.
 /// Keys that aren't printable characters are ignored.
 async fn lesson_random_key(jar: CookieJar, ReadSignals(state): ReadSignals<State>) -> Response {
     if current_student(&jar).is_none() {
@@ -202,21 +248,37 @@ async fn lesson_random_key(jar: CookieJar, ReadSignals(state): ReadSignals<State
     if state.x > 9 || state.y > 9 || state.x + state.y > 9 {
         return (StatusCode::BAD_REQUEST, "invalid question").into_response();
     }
+    if !state.elapsed.is_finite() || state.elapsed < 0.0 {
+        return (StatusCode::BAD_REQUEST, "invalid elapsed time").into_response();
+    }
     let correct = state.key == (state.x + state.y).to_string();
     let printable = is_printable(&state.key);
     Sse::new(async_stream::stream! {
         if correct {
+            let points = if state.mistake { 0 } else { points_for(state.elapsed) };
             yield Ok::<_, Infallible>(Event::from(PatchSignals::new(
-                json!({ "answer": state.key }).to_string(),
+                json!({
+                    "answer": state.key,
+                    "score": state.score.saturating_add(points),
+                    "lastAward": format!("+{points} ({} ms)", state.elapsed.floor()),
+                })
+                .to_string(),
             )));
             tokio::time::sleep(SHOW_ANSWER_FOR).await;
             let (x, y) = random_question();
             yield Ok(Event::from(PatchSignals::new(
-                json!({ "x": x, "y": y, "answer": "" }).to_string(),
+                json!({
+                    "x": x,
+                    "y": y,
+                    "question": state.question.saturating_add(1),
+                    "mistake": false,
+                    "answer": "",
+                })
+                .to_string(),
             )));
         } else if printable {
             yield Ok(Event::from(PatchSignals::new(
-                json!({ "answer": state.key, "wrong": true }).to_string(),
+                json!({ "answer": state.key, "wrong": true, "mistake": true }).to_string(),
             )));
             tokio::time::sleep(SHOW_WRONG_FOR).await;
             yield Ok(Event::from(PatchSignals::new(
