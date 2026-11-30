@@ -69,10 +69,15 @@ async fn style_site_css() -> impl IntoResponse {
 }
 
 /// Welcome page listing the students to choose from.
-async fn welcome() -> Markup {
+async fn welcome(jar: CookieJar) -> Markup {
     page(
-        "./",
-        "Math Trainer",
+        Layout {
+            root: "./",
+            title: "Math Trainer",
+            crumbs: &[HOME],
+            student: current_student(&jar),
+            ..Layout::default()
+        },
         html! {
             h1 { "Welcome to Math Trainer" }
             p { "Who is practicing today?" }
@@ -114,8 +119,13 @@ async fn lessons(jar: CookieJar) -> Response {
         return Redirect::to("./").into_response();
     };
     page(
-        "./",
-        "Lessons",
+        Layout {
+            root: "./",
+            title: "Lessons",
+            crumbs: &[HOME, LESSONS],
+            student: Some(student),
+            ..Layout::default()
+        },
         html! {
             p { "student-id: \"" (student.id) "\"" }
             ul {
@@ -157,10 +167,10 @@ fn random_question() -> (u8, u8) {
 
 /// Random lesson page: asks an addition question and waits for the answer digit to be typed.
 async fn lesson_random(jar: CookieJar) -> Response {
-    if current_student(&jar).is_none() {
+    let Some(student) = current_student(&jar) else {
         // One level below the welcome page.
         return Redirect::to("../").into_response();
-    }
+    };
     let (x, y) = random_question();
     let signals = json!({
         "x": x,
@@ -189,34 +199,42 @@ async fn lesson_random(jar: CookieJar) -> Response {
     // One level below the service root.
     let root = "../";
     page(
-        root,
-        "Random",
-        html! {
-            script type="module" src={ (root) "assets/datastar.js" } {}
-            link rel="stylesheet" href={ (root) "assets/style-question.css" };
-            h1."lesson-title" { "Lesson: Random" }
-            div
-                data-signals=(signals.to_string())
-                "data-indicator:sending"
-                data-effect=(on_question)
-                "data-on:keydown__window"=(on_keydown)
-            {
-                p."score" {
+        Layout {
+            root,
+            title: "Random",
+            crumbs: &[HOME, LESSONS, RANDOM],
+            student: Some(student),
+            head: Some(html! {
+                script type="module" src={ (root) "assets/datastar.js" } {}
+                link rel="stylesheet" href={ (root) "assets/style-question.css" };
+            }),
+            state: Some(html! {
+                div
+                    data-signals=(signals.to_string())
+                    "data-indicator:sending"
+                    data-effect=(on_question)
+                    "data-on:keydown__window"=(on_keydown)
+                {}
+            }),
+            status: Some(html! {
+                span."score" {
                     "Score: " span data-text="$score" { "0" }
                     " " span data-text="$lastAward" {}
                 }
-                div."card" {
-                    p."question-number" { "Question " span data-text="$question" { "1" } }
-                    // Written vertically, like a sum on paper: x, then + and y, a bar, the answer.
-                    div."question" {
-                        span {}
-                        span data-text="$x" { (x) }
-                        span { "+" }
-                        span data-text="$y" { (y) }
-                        span."bar" {}
-                        span {}
-                        span."answer" data-text="$answer" "data-class:wrong"="$wrong" {}
-                    }
+            }),
+        },
+        html! {
+            div."card" {
+                p."question-number" { "Question " span data-text="$question" { "1" } }
+                // Written vertically, like a sum on paper: x, then + and y, a bar, the answer.
+                div."question" {
+                    span {}
+                    span data-text="$x" { (x) }
+                    span { "+" }
+                    span data-text="$y" { (y) }
+                    span."bar" {}
+                    span {}
+                    span."answer" data-text="$answer" "data-class:wrong"="$wrong" {}
                 }
             }
         },
@@ -317,21 +335,83 @@ fn current_student(jar: &CookieJar) -> Option<&'static Student> {
         .and_then(|cookie| find_student(cookie.value()))
 }
 
-/// Wraps a page body in the shared document layout.
-///
-/// `root` is the relative URL from the page to the service root, such as `./` or `../`,
-/// since URLs sent to the browser must never be root-absolute.
-fn page(root: &str, title: &str, body: Markup) -> Markup {
+/// A level of the site, shown as a breadcrumb in the nav bar.
+struct Crumb {
+    name: &'static str,
+    /// Path of the page relative to the service root.
+    path: &'static str,
+}
+
+const HOME: Crumb = Crumb {
+    name: "Home",
+    path: "",
+};
+const LESSONS: Crumb = Crumb {
+    name: "Lessons",
+    path: "lessons",
+};
+const RANDOM: Crumb = Crumb {
+    name: "Random",
+    path: "lessons/random",
+};
+
+/// What the shared layout needs to know about a page.
+#[derive(Default)]
+struct Layout {
+    /// Relative URL from the page to the service root, such as `./` or `../`,
+    /// since URLs sent to the browser must never be root-absolute.
+    root: &'static str,
+    title: &'static str,
+    /// Breadcrumbs from the home page down to this page.
+    crumbs: &'static [Crumb],
+    /// The current student, shown on the right of the nav bar.
+    student: Option<&'static Student>,
+    /// Extra elements for the document head, such as scripts and stylesheets.
+    head: Option<Markup>,
+    /// Datastar state for the page. It comes before the nav bar so the nav bar
+    /// can bind to its signals.
+    state: Option<Markup>,
+    /// Shown in the middle of the nav bar, such as a lesson's score.
+    status: Option<Markup>,
+}
+
+/// Wraps a page body in the shared document layout, with the nav bar across the top.
+fn page(layout: Layout, body: Markup) -> Markup {
+    let root = layout.root;
     html! {
         (DOCTYPE)
         html lang="en" {
             head {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
-                title { (title) }
+                title { (layout.title) }
                 link rel="stylesheet" href={ (root) "assets/style-site.css" };
+                @if let Some(head) = layout.head { (head) }
             }
-            body { (body) }
+            body {
+                @if let Some(state) = layout.state { (state) }
+                nav."navbar" {
+                    ol."crumbs" {
+                        @for (i, crumb) in layout.crumbs.iter().enumerate() {
+                            li {
+                                @if i > 0 { span."separator" aria-hidden="true" { ">" } }
+                                @if i + 1 == layout.crumbs.len() {
+                                    span aria-current="page" { (crumb.name) }
+                                } @else {
+                                    a href={ (root) (crumb.path) } { (crumb.name) }
+                                }
+                            }
+                        }
+                    }
+                    div."nav-status" {
+                        @if let Some(status) = layout.status { (status) }
+                    }
+                    div."nav-student" {
+                        @if let Some(student) = layout.student { (student.name) }
+                    }
+                }
+                main { (body) }
+            }
         }
     }
 }
