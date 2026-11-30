@@ -184,12 +184,15 @@ async fn lesson_random(jar: CookieJar) -> Response {
                     "Score: " span data-text="$score" { "0" }
                     " " span data-text="$lastAward" {}
                 }
+                // Written vertically, like a sum on paper: x, then + and y, a bar, the answer.
                 div."question" {
-                span data-text="$x" { (x) }
-                " + "
-                span data-text="$y" { (y) }
-                " = "
-                span."answer" data-text="$answer" "data-class:wrong"="$wrong" {}
+                    span {}
+                    span data-text="$x" { (x) }
+                    span { "+" }
+                    span data-text="$y" { (y) }
+                    span."bar" {}
+                    span {}
+                    span."answer" data-text="$answer" "data-class:wrong"="$wrong" {}
                 }
             }
         },
@@ -199,15 +202,29 @@ async fn lesson_random(jar: CookieJar) -> Response {
 
 const QUESTION_CSS: &str = "
 .score { font-size: 1.5rem; font-family: monospace; }
-.question { font-size: 3rem; font-family: monospace; }
+.question {
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    column-gap: 0.3em;
+    justify-items: center;
+    align-items: center;
+    font-size: 3rem;
+    font-family: monospace;
+    line-height: 1.2;
+}
+.bar {
+    grid-column: 1 / -1;
+    justify-self: stretch;
+    border-top: 3px solid currentColor;
+    margin: 0.1em 0 0.2em;
+}
 .answer {
-    display: inline-block;
+    box-sizing: border-box;
     width: 1.2em;
     height: 1.2em;
     border: 2px solid currentColor;
     text-align: center;
-    vertical-align: middle;
-    line-height: 1.2em;
+    line-height: calc(1.2em - 4px);
 }
 .answer.wrong { color: red; }
 ";
