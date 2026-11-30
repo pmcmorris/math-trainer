@@ -36,6 +36,8 @@ fn find_student(id: &str) -> Option<&'static Student> {
 pub fn router() -> Router {
     Router::new()
         .route("/", get(welcome).post(select_student))
+        .route("/profile", get(profile))
+        .route("/sign-out", post(sign_out))
         .route("/lessons", get(lessons))
         .route("/lessons/random", get(lesson_random))
         .route("/lessons/random/key", post(lesson_random_key))
@@ -111,6 +113,38 @@ async fn select_student(jar: CookieJar, Form(form): Form<SelectStudent>) -> Resp
         .http_only(true)
         .same_site(SameSite::Lax);
     (jar.add(cookie), Redirect::to("lessons")).into_response()
+}
+
+/// Signs the current student out and returns to the welcome page.
+async fn sign_out(jar: CookieJar) -> Response {
+    // No Path attribute, matching how the cookie was set, so the removal applies to it.
+    (jar.remove(Cookie::from(STUDENT_COOKIE)), Redirect::to("./")).into_response()
+}
+
+/// Profile page showing the current student's details. Stub until there are more details.
+async fn profile(jar: CookieJar) -> Response {
+    let Some(student) = current_student(&jar) else {
+        return Redirect::to("./").into_response();
+    };
+    page(
+        Layout {
+            root: "./",
+            title: "Profile",
+            crumbs: &[HOME, PROFILE],
+            student: Some(student),
+            ..Layout::default()
+        },
+        html! {
+            h1 { "Profile" }
+            dl."details" {
+                dt { "Name" }
+                dd { (student.name) }
+                dt { "Student id" }
+                dd { (student.id) }
+            }
+        },
+    )
+    .into_response()
 }
 
 /// Lessons landing page. Stub until lessons exist.
@@ -204,7 +238,6 @@ async fn lesson_random(jar: CookieJar) -> Response {
             crumbs: &[HOME, LESSONS, RANDOM],
             student: Some(student),
             head: Some(html! {
-                script type="module" src={ (root) "assets/datastar.js" } {}
                 link rel="stylesheet" href={ (root) "assets/style-question.css" };
             }),
             state: Some(html! {
@@ -345,6 +378,10 @@ const HOME: Crumb = Crumb {
     name: "Home",
     path: "",
 };
+const PROFILE: Crumb = Crumb {
+    name: "Profile",
+    path: "profile",
+};
 const LESSONS: Crumb = Crumb {
     name: "Lessons",
     path: "lessons",
@@ -374,6 +411,32 @@ struct Layout {
     status: Option<Markup>,
 }
 
+/// The student's name in the nav bar, which opens a menu of student actions.
+/// The menu closes on a click outside it or on Escape.
+fn student_menu(root: &str, student: &Student) -> Markup {
+    html! {
+        div."student-menu"
+            data-signals=r#"{"_menuOpen": false}"#
+            "data-on:click__window"="el.contains(evt.target) || ($_menuOpen = false)"
+            "data-on:keydown__window"="evt.key === 'Escape' && ($_menuOpen = false)"
+        {
+            button."student-name" type="button" aria-haspopup="menu" aria-expanded="false"
+                "data-attr:aria-expanded"="String($_menuOpen)"
+                "data-on:click"="$_menuOpen = !$_menuOpen"
+            {
+                (student.name) span."caret" aria-hidden="true" { "▾" }
+            }
+            // Hidden until Datastar shows it, so it never flashes open while loading.
+            div."menu" role="menu" style="display: none" data-show="$_menuOpen" {
+                a role="menuitem" href={ (root) "profile" } { "Profile" }
+                form method="post" action={ (root) "sign-out" } {
+                    button type="submit" role="menuitem" { "Sign Out" }
+                }
+            }
+        }
+    }
+}
+
 /// Wraps a page body in the shared document layout, with the nav bar across the top.
 fn page(layout: Layout, body: Markup) -> Markup {
     let root = layout.root;
@@ -385,6 +448,7 @@ fn page(layout: Layout, body: Markup) -> Markup {
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (layout.title) }
                 link rel="stylesheet" href={ (root) "assets/style-site.css" };
+                script type="module" src={ (root) "assets/datastar.js" } {}
                 @if let Some(head) = layout.head { (head) }
             }
             body {
@@ -406,7 +470,7 @@ fn page(layout: Layout, body: Markup) -> Markup {
                         @if let Some(status) = layout.status { (status) }
                     }
                     div."nav-student" {
-                        @if let Some(student) = layout.student { (student.name) }
+                        @if let Some(student) = layout.student { (student_menu(root, student)) }
                     }
                 }
                 main { (body) }

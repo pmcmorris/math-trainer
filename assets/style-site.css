@@ -42,6 +42,48 @@ main {
 .crumbs .separator { color: var(--text-muted); }
 .nav-status { color: var(--text-muted); }
 .nav-student { justify-self: end; }
+.student-menu { position: relative; }
+.student-menu .student-name {
+    padding: 0;
+    color: var(--accent);
+    background: none;
+    border: none;
+    border-radius: 0;
+}
+.student-menu .student-name:hover { text-decoration: underline; }
+.student-menu .caret { margin-left: 0.3em; font-size: 0.8em; }
+.menu {
+    position: absolute;
+    top: calc(100% + 0.5rem);
+    right: 0;
+    z-index: 10;
+    min-width: 10rem;
+    padding: 0.35rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    box-shadow: 0 10px 30px hsl(222 60% 3% / 0.5);
+}
+.menu form { margin: 0; }
+.menu a,
+.menu button {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 0.5rem 0.75rem;
+    font: inherit;
+    text-align: left;
+    text-decoration: none;
+    color: var(--text);
+    background: none;
+    border: none;
+    border-radius: 0.35rem;
+}
+.menu a:hover,
+.menu button:hover { background: var(--border); }
+.details { display: grid; grid-template-columns: auto 1fr; gap: 0.5rem 1.5rem; }
+.details dt { color: var(--text-muted); }
+.details dd { margin: 0; }
 h1 { font-weight: 600; letter-spacing: -0.01em; }
 a { color: var(--accent); }
 ul { padding: 0; list-style: none; }
