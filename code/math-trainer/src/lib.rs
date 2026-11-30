@@ -10,7 +10,7 @@ use axum::{
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use datastar::{axum::ReadSignals, prelude::PatchSignals};
 use maud::{DOCTYPE, Markup, html};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 /// Name of the cookie that identifies the current student.
@@ -227,25 +227,91 @@ fn points_for(elapsed_ms: f64) -> u32 {
     }
 }
 
-/// Picks a random addition question `x + y` where x, y and the sum are all single digits.
-fn random_question() -> (u8, u8) {
+/// The kind of arithmetic a question asks for.
+///
+/// Signals carry a plain ASCII value (`+`, `-`); the page maps it to the symbol it shows.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+enum Op {
+    #[serde(rename = "+")]
+    Add,
+    #[serde(rename = "-")]
+    Subtract,
+}
+
+impl Op {
+    const ALL: [Op; 2] = [Op::Add, Op::Subtract];
+
+    /// The value sent in signals. Matches the serde names above.
+    fn signal(self) -> &'static str {
+        match self {
+            Op::Add => "+",
+            Op::Subtract => "-",
+        }
+    }
+
+    /// The symbol shown on the page.
+    fn symbol(self) -> &'static str {
+        match self {
+            Op::Add => "+",
+            // The true minus sign (U+2212), which is as wide as `+`.
+            Op::Subtract => "\u{2212}",
+        }
+    }
+
+    /// A Datastar expression that shows the symbol for the `op` signal, such as
+    /// `({"+":"+","-":"−"})[$op]`, built from the same mapping the server uses.
+    fn symbol_expression() -> String {
+        let symbols: serde_json::Map<String, serde_json::Value> = Op::ALL
+            .iter()
+            .map(|op| (op.signal().into(), op.symbol().into()))
+            .collect();
+        format!("({})[$op]", serde_json::Value::Object(symbols))
+    }
+
+    /// The answer to `x op y`, if it is a single digit.
+    fn answer(self, x: u8, y: u8) -> Option<u8> {
+        let answer = match self {
+            Op::Add => x.checked_add(y)?,
+            Op::Subtract => x.checked_sub(y)?,
+        };
+        (answer <= 9).then_some(answer)
+    }
+}
+
+/// A question `x op y` where x, y and the answer are all single digits.
+#[derive(Clone, Copy)]
+struct Question {
+    op: Op,
+    x: u8,
+    y: u8,
+}
+
+/// Picks a random question: addition or subtraction with equal chance.
+fn random_question() -> Question {
+    let op = if rand::random() {
+        Op::Add
+    } else {
+        Op::Subtract
+    };
     loop {
         let x = rand::random_range(0..=9);
         let y = rand::random_range(0..=9);
-        if x + y <= 9 {
-            return (x, y);
+        if op.answer(x, y).is_some() {
+            return Question { op, x, y };
         }
     }
 }
 
-/// Random lesson page: asks an addition question and waits for the answer digit to be typed.
+/// Random lesson page: asks an addition or subtraction question and waits for the
+/// answer digit to be typed.
 async fn lesson_random(jar: CookieJar) -> Response {
     let Some(student) = current_student(&jar) else {
         // One level below the welcome page.
         return Redirect::to("../").into_response();
     };
-    let (x, y) = random_question();
+    let Question { op, x, y } = random_question();
     let signals = json!({
+        "op": op,
         "x": x,
         "y": y,
         // Number of the current question, counting from 1. It changes with every new
@@ -264,7 +330,7 @@ async fn lesson_random(jar: CookieJar) -> Response {
     // Every key press is sent to the server, except while a request is in flight,
     // which covers the time a correct answer or a wrong key is shown. The URL is relative to this page.
     let on_keydown = "$sending || @post('random/key', {payload: {\
-        question: $question, x: $x, y: $y, mistake: $mistake, score: $score, \
+        question: $question, op: $op, x: $x, y: $y, mistake: $mistake, score: $score, \
         elapsed: performance.now() - $askedAt, \
         key: evt.key, code: evt.code, \
         shift: evt.shiftKey, ctrl: evt.ctrlKey, alt: evt.altKey, meta: evt.metaKey, \
@@ -302,7 +368,7 @@ async fn lesson_random(jar: CookieJar) -> Response {
                 div."question" {
                     span {}
                     span data-text="$x" { (x) }
-                    span { "+" }
+                    span data-text=(Op::symbol_expression()) { (op.symbol()) }
                     span data-text="$y" { (y) }
                     span."bar" {}
                     span {}
@@ -319,6 +385,7 @@ async fn lesson_random(jar: CookieJar) -> Response {
 #[allow(dead_code)] // The key details beyond `key` are received but not used yet.
 struct State {
     // Question state
+    op: Op,
     x: u8,
     y: u8,
     /// Number of the current question, counting from 1.
@@ -347,13 +414,16 @@ async fn lesson_random_key(jar: CookieJar, ReadSignals(state): ReadSignals<State
     if current_student(&jar).is_none() {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if state.x > 9 || state.y > 9 || state.x + state.y > 9 {
+    if state.x > 9 || state.y > 9 {
         return (StatusCode::BAD_REQUEST, "invalid question").into_response();
     }
+    let Some(answer) = state.op.answer(state.x, state.y) else {
+        return (StatusCode::BAD_REQUEST, "invalid question").into_response();
+    };
     if !state.elapsed.is_finite() || state.elapsed < 0.0 {
         return (StatusCode::BAD_REQUEST, "invalid elapsed time").into_response();
     }
-    let correct = state.key == (state.x + state.y).to_string();
+    let correct = state.key == answer.to_string();
     let printable = is_printable(&state.key);
     Sse::new(async_stream::stream! {
         if correct {
@@ -367,9 +437,10 @@ async fn lesson_random_key(jar: CookieJar, ReadSignals(state): ReadSignals<State
                 .to_string(),
             )));
             tokio::time::sleep(SHOW_ANSWER_FOR).await;
-            let (x, y) = random_question();
+            let Question { op, x, y } = random_question();
             yield Ok(Event::from(PatchSignals::new(
                 json!({
+                    "op": op,
                     "x": x,
                     "y": y,
                     "question": state.question.saturating_add(1),
@@ -515,6 +586,19 @@ fn page(layout: Layout, body: Markup) -> Markup {
                 }
                 main { (body) }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn op_signal_matches_serde_name() {
+        for op in Op::ALL {
+            assert_eq!(serde_json::to_value(op).unwrap(), op.signal());
+            assert!(op.signal().is_ascii());
         }
     }
 }
