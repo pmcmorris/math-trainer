@@ -184,15 +184,17 @@ async fn lesson_random(jar: CookieJar) -> Response {
                     "Score: " span data-text="$score" { "0" }
                     " " span data-text="$lastAward" {}
                 }
-                // Written vertically, like a sum on paper: x, then + and y, a bar, the answer.
-                div."question" {
-                    span {}
-                    span data-text="$x" { (x) }
-                    span { "+" }
-                    span data-text="$y" { (y) }
-                    span."bar" {}
-                    span {}
-                    span."answer" data-text="$answer" "data-class:wrong"="$wrong" {}
+                div."card" {
+                    // Written vertically, like a sum on paper: x, then + and y, a bar, the answer.
+                    div."question" {
+                        span {}
+                        span data-text="$x" { (x) }
+                        span { "+" }
+                        span data-text="$y" { (y) }
+                        span."bar" {}
+                        span {}
+                        span."answer" data-text="$answer" "data-class:wrong"="$wrong" {}
+                    }
                 }
             }
         },
@@ -201,7 +203,17 @@ async fn lesson_random(jar: CookieJar) -> Response {
 }
 
 const QUESTION_CSS: &str = "
-.score { font-size: 1.5rem; font-family: monospace; }
+.score { font-size: 1.25rem; color: var(--text-muted); margin: 0.25rem 0; }
+.score span { color: var(--text); font-variant-numeric: tabular-nums; }
+.card {
+    width: fit-content;
+    margin: 2rem auto;
+    padding: 2rem 3rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 1rem;
+    box-shadow: 0 10px 30px hsl(222 60% 3% / 0.5);
+}
 .question {
     display: inline-grid;
     grid-template-columns: auto auto;
@@ -222,11 +234,13 @@ const QUESTION_CSS: &str = "
     box-sizing: border-box;
     width: 1.2em;
     height: 1.2em;
-    border: 2px solid currentColor;
+    border: 2px solid var(--accent);
+    border-radius: 0.2em;
+    background: var(--bg);
     text-align: center;
     line-height: calc(1.2em - 4px);
 }
-.answer.wrong { color: red; }
+.answer.wrong { color: var(--error); }
 ";
 
 /// A key press on the random lesson page, along with the question it answers.
@@ -322,6 +336,42 @@ fn current_student(jar: &CookieJar) -> Option<&'static Student> {
         .and_then(|cookie| find_student(cookie.value()))
 }
 
+/// Styles shared by every page: a dark color scheme with a blue hue.
+const SITE_CSS: &str = "
+:root {
+    color-scheme: dark;
+    --bg: hsl(222 45% 9%);
+    --surface: hsl(220 38% 17%);
+    --border: hsl(218 35% 27%);
+    --text: hsl(215 35% 92%);
+    --text-muted: hsl(215 20% 65%);
+    --accent: hsl(212 95% 65%);
+    --error: hsl(0 85% 66%);
+}
+body {
+    max-width: 40rem;
+    margin: 0 auto;
+    padding: 2rem 1.5rem;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, sans-serif;
+}
+h1 { font-weight: 600; letter-spacing: -0.01em; }
+a { color: var(--accent); }
+ul { padding: 0; list-style: none; }
+li { margin: 0.5rem 0; }
+button {
+    padding: 0.6rem 1.4rem;
+    font: inherit;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+";
+
 fn page(title: &str, body: Markup) -> Markup {
     html! {
         (DOCTYPE)
@@ -330,6 +380,7 @@ fn page(title: &str, body: Markup) -> Markup {
                 meta charset="utf-8";
                 meta name="viewport" content="width=device-width, initial-scale=1";
                 title { (title) }
+                style { (PreEscaped(SITE_CSS)) }
             }
             body { (body) }
         }
