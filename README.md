@@ -9,7 +9,25 @@ This repository contains the source files for building, testing, and deploying t
 
 ## Building
 
-TODO
+Build any executables in the workspace
+
+```
+cargo build --workspace --bins
+```
+
+## Development
+
+Run the server locally on a default port
+
+```
+cargo run --bin math-trainer
+```
+
+To run the server and have it automatically restart on code changes:
+
+```
+watchexec --restart -e rs,toml -- cargo run --bin math-trainer
+```
 
 ## Quick Links
 
