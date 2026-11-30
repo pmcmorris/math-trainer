@@ -127,7 +127,6 @@ async fn lessons(jar: CookieJar) -> Response {
             ..Layout::default()
         },
         html! {
-            p { "student-id: \"" (student.id) "\"" }
             ul {
                 // Relative to the lessons page, which has no trailing slash.
                 li { a href="lessons/random" { "Random" } }
