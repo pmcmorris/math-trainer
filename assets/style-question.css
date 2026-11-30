@@ -1,4 +1,5 @@
 .score span { color: var(--text); font-variant-numeric: tabular-nums; }
+.score .last-award { color: var(--text-muted); opacity: 0.75; font-size: 0.9em; }
 .question-number {
     margin: 0 0 1.75rem;
     text-align: center;
