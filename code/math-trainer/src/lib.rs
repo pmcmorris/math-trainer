@@ -258,7 +258,7 @@ async fn lesson_random(jar: CookieJar) -> Response {
             }),
             status: Some(html! {
                 span."score" {
-                    "Score: " span data-text="$score" { "0" }
+                    "Score: " span."score-value" data-text="$score" { "0" }
                     " " span."last-award" data-text="$lastAward" {}
                 }
             }),
