@@ -110,6 +110,9 @@ async fn lessons(jar: CookieJar) -> Response {
 /// How long a correct answer stays on screen before the next question.
 const SHOW_ANSWER_FOR: Duration = Duration::from_millis(500);
 
+/// How long a wrong key stays on screen, in red, before the box is cleared.
+const SHOW_WRONG_FOR: Duration = Duration::from_millis(100);
+
 /// Picks a random addition question `x + y` where x, y and the sum are all single digits.
 fn random_question() -> (u8, u8) {
     loop {
@@ -128,9 +131,9 @@ async fn lesson_random(jar: CookieJar) -> Response {
         return Redirect::to("../").into_response();
     }
     let (x, y) = random_question();
-    let signals = json!({ "x": x, "y": y, "answer": "", "sending": false });
+    let signals = json!({ "x": x, "y": y, "answer": "", "wrong": false, "sending": false });
     // Every key press is sent to the server, except while a request is in flight,
-    // which covers the time a correct answer is shown. The URL is relative to this page.
+    // which covers the time a correct answer or a wrong key is shown. The URL is relative to this page.
     let on_keydown = "$sending || @post('random/key', {payload: {\
         x: $x, y: $y, key: evt.key, code: evt.code, \
         shift: evt.shiftKey, ctrl: evt.ctrlKey, alt: evt.altKey, meta: evt.metaKey, \
@@ -151,7 +154,7 @@ async fn lesson_random(jar: CookieJar) -> Response {
                 " + "
                 span data-text="$y" { (y) }
                 " = "
-                span."answer" data-text="$answer" {}
+                span."answer" data-text="$answer" "data-class:wrong"="$wrong" {}
             }
         },
     )
@@ -169,6 +172,7 @@ const QUESTION_CSS: &str = "
     vertical-align: middle;
     line-height: 1.2em;
 }
+.answer.wrong { color: red; }
 ";
 
 /// A key press on the random lesson page, along with the question it answers.
@@ -189,7 +193,8 @@ struct State {
 }
 
 /// Checks a key press. A correct digit is shown briefly, then a new question is sent.
-/// Anything else is ignored.
+/// Any other printable character is shown briefly in red, then cleared.
+/// Keys that aren't printable characters are ignored.
 async fn lesson_random_key(jar: CookieJar, ReadSignals(state): ReadSignals<State>) -> Response {
     if current_student(&jar).is_none() {
         return StatusCode::FORBIDDEN.into_response();
@@ -198,6 +203,7 @@ async fn lesson_random_key(jar: CookieJar, ReadSignals(state): ReadSignals<State
         return (StatusCode::BAD_REQUEST, "invalid question").into_response();
     }
     let correct = state.key == (state.x + state.y).to_string();
+    let printable = is_printable(&state.key);
     Sse::new(async_stream::stream! {
         if correct {
             yield Ok::<_, Infallible>(Event::from(PatchSignals::new(
@@ -208,9 +214,27 @@ async fn lesson_random_key(jar: CookieJar, ReadSignals(state): ReadSignals<State
             yield Ok(Event::from(PatchSignals::new(
                 json!({ "x": x, "y": y, "answer": "" }).to_string(),
             )));
+        } else if printable {
+            yield Ok(Event::from(PatchSignals::new(
+                json!({ "answer": state.key, "wrong": true }).to_string(),
+            )));
+            tokio::time::sleep(SHOW_WRONG_FOR).await;
+            yield Ok(Event::from(PatchSignals::new(
+                json!({ "answer": "", "wrong": false }).to_string(),
+            )));
         }
     })
     .into_response()
+}
+
+/// Whether a browser key value is a single visible character, as opposed to a
+/// named key such as `Shift` or `Enter`, or a space.
+fn is_printable(key: &str) -> bool {
+    let mut chars = key.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some(c), None) if !c.is_control() && !c.is_whitespace()
+    )
 }
 
 /// Returns the student named by the request's student cookie, if it names a known student.
