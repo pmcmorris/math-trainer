@@ -1,5 +1,12 @@
 .score { font-size: 1.25rem; color: var(--text-muted); margin: 0.25rem 0; }
 .score span { color: var(--text); font-variant-numeric: tabular-nums; }
+.question-number {
+    margin: 0 0 1.75rem;
+    text-align: center;
+    font-size: 1.25rem;
+    color: var(--text-muted);
+}
+.question-number span { color: var(--text); font-variant-numeric: tabular-nums; }
 .card {
     width: fit-content;
     margin: 2rem auto;

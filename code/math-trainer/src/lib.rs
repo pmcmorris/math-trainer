@@ -188,12 +188,12 @@ async fn lesson_random(jar: CookieJar) -> Response {
                 data-effect=(on_question)
                 "data-on:keydown__window"=(on_keydown)
             {
-                p."score" { "Question " span data-text="$question" { "1" } }
                 p."score" {
                     "Score: " span data-text="$score" { "0" }
                     " " span data-text="$lastAward" {}
                 }
                 div."card" {
+                    p."question-number" { "Question " span data-text="$question" { "1" } }
                     // Written vertically, like a sum on paper: x, then + and y, a bar, the answer.
                     div."question" {
                         span {}
