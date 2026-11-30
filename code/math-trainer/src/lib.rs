@@ -181,7 +181,7 @@ async fn lesson_random(jar: CookieJar) -> Response {
             // One level below the service root.
             script type="module" src="../assets/datastar.js" {}
             link rel="stylesheet" href="../assets/style-question.css";
-            h1 { "Lesson: Random" }
+            h1."lesson-title" { "Lesson: Random" }
             div
                 data-signals=(signals.to_string())
                 "data-indicator:sending"

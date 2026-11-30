@@ -1,4 +1,5 @@
-.score { font-size: 1.25rem; color: var(--text-muted); margin: 0.25rem 0; }
+.lesson-title { text-align: center; }
+.score { font-size: 1.25rem; color: var(--text-muted); margin: 0.25rem 0; text-align: center; }
 .score span { color: var(--text); font-variant-numeric: tabular-nums; }
 .question-number {
     margin: 0 0 1.75rem;
