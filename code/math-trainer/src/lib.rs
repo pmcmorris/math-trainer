@@ -1,8 +1,10 @@
+use std::borrow::Cow;
 use std::convert::Infallible;
 use std::time::Duration;
 
 use axum::{
     Form, Router,
+    extract::Path,
     http::{StatusCode, header},
     response::{IntoResponse, Redirect, Response, Sse, sse::Event},
     routing::{get, post},
@@ -63,8 +65,8 @@ pub fn router() -> Router {
         .route("/profile", get(profile))
         .route("/sign-out", post(sign_out))
         .route("/lessons", get(lessons))
-        .route("/lessons/random", get(lesson_random))
-        .route("/lessons/random/key", post(lesson_random_key))
+        .route("/lessons/{slug}", get(lesson))
+        .route("/lessons/{slug}/key", post(lesson_key))
         .route("/assets/datastar.js", get(datastar_js))
         .route("/assets/style-question.css", get(style_question_css))
         .route("/assets/style-site.css", get(style_site_css))
@@ -104,7 +106,7 @@ async fn welcome(jar: CookieJar) -> Markup {
         Layout {
             root: "./",
             title: "Math Trainer",
-            crumbs: &[HOME],
+            crumbs: vec![HOME],
             student,
             ..Layout::default()
         },
@@ -170,7 +172,7 @@ async fn profile(jar: CookieJar) -> Response {
         Layout {
             root: "./",
             title: "Profile",
-            crumbs: &[HOME, PROFILE],
+            crumbs: vec![HOME, PROFILE],
             student: Some(student),
             ..Layout::default()
         },
@@ -187,7 +189,7 @@ async fn profile(jar: CookieJar) -> Response {
     .into_response()
 }
 
-/// Lessons landing page. Stub until lessons exist.
+/// Lessons landing page, listing the lessons to choose from.
 async fn lessons(jar: CookieJar) -> Response {
     let Some(student) = current_student(&jar) else {
         return Redirect::to("./").into_response();
@@ -196,14 +198,16 @@ async fn lessons(jar: CookieJar) -> Response {
         Layout {
             root: "./",
             title: "Lessons",
-            crumbs: &[HOME, LESSONS],
+            crumbs: vec![HOME, LESSONS],
             student: Some(student),
             ..Layout::default()
         },
         html! {
             ul."choices" {
-                // Relative to the lessons page, which has no trailing slash.
-                li { a."button" href="lessons/random" { "Random" } }
+                @for lesson in ALL_LESSONS {
+                    // Relative to the lessons page, which has no trailing slash.
+                    li { a."button" href={ "lessons/" (lesson.slug) } { (lesson.name) } }
+                }
             }
         },
     )
@@ -230,7 +234,7 @@ fn points_for(elapsed_ms: f64) -> u32 {
 /// The kind of arithmetic a question asks for.
 ///
 /// Signals carry a plain ASCII value (`+`, `-`); the page maps it to the symbol it shows.
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
 enum Op {
     #[serde(rename = "+")]
     Add,
@@ -286,13 +290,55 @@ struct Question {
     y: u8,
 }
 
-/// Picks a random question: addition or subtraction with equal chance.
-fn random_question() -> Question {
-    let op = if rand::random() {
-        Op::Add
-    } else {
-        Op::Subtract
-    };
+/// A lesson: a series of questions of the kinds it allows.
+struct Lesson {
+    /// The lesson's URL segment, under `lessons/`.
+    slug: &'static str,
+    name: &'static str,
+    /// The kinds of question the lesson asks; each question picks one with equal chance.
+    ops: &'static [Op],
+}
+
+/// The lessons, in the order they are listed.
+const ALL_LESSONS: &[Lesson] = &[
+    Lesson {
+        slug: "add-single-no-carry",
+        name: "Addition: single digits, no carrying",
+        ops: &[Op::Add],
+    },
+    Lesson {
+        slug: "sub-single-no-neg",
+        name: "Subtraction: single digits, no negatives",
+        ops: &[Op::Subtract],
+    },
+    Lesson {
+        slug: "random",
+        name: "Random",
+        ops: &[Op::Add, Op::Subtract],
+    },
+];
+
+fn find_lesson(slug: &str) -> Option<&'static Lesson> {
+    ALL_LESSONS.iter().find(|lesson| lesson.slug == slug)
+}
+
+impl Lesson {
+    fn crumb(&self) -> Crumb {
+        Crumb {
+            name: self.name,
+            path: Cow::Owned(format!("lessons/{}", self.slug)),
+        }
+    }
+
+    /// Picks a random question of one of the lesson's kinds.
+    fn random_question(&self) -> Question {
+        let op = self.ops[rand::random_range(0..self.ops.len())];
+        random_question(op)
+    }
+}
+
+/// Picks a random question of the given kind.
+fn random_question(op: Op) -> Question {
     loop {
         let x = rand::random_range(0..=9);
         let y = rand::random_range(0..=9);
@@ -302,14 +348,17 @@ fn random_question() -> Question {
     }
 }
 
-/// Random lesson page: asks an addition or subtraction question and waits for the
+/// Lesson page: asks a question of one of the lesson's kinds and waits for the
 /// answer digit to be typed.
-async fn lesson_random(jar: CookieJar) -> Response {
+async fn lesson(jar: CookieJar, Path(slug): Path<String>) -> Response {
+    let Some(lesson) = find_lesson(&slug) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let Some(student) = current_student(&jar) else {
         // One level below the welcome page.
         return Redirect::to("../").into_response();
     };
-    let Question { op, x, y } = random_question();
+    let Question { op, x, y } = lesson.random_question();
     let signals = json!({
         "op": op,
         "x": x,
@@ -329,19 +378,22 @@ async fn lesson_random(jar: CookieJar) -> Response {
     let on_question = "$question; $askedAt = performance.now()";
     // Every key press is sent to the server, except while a request is in flight,
     // which covers the time a correct answer or a wrong key is shown. The URL is relative to this page.
-    let on_keydown = "$sending || @post('random/key', {payload: {\
+    let on_keydown = format!(
+        "$sending || @post('{}/key', {{payload: {{\
         question: $question, op: $op, x: $x, y: $y, mistake: $mistake, score: $score, \
         elapsed: performance.now() - $askedAt, \
         key: evt.key, code: evt.code, \
         shift: evt.shiftKey, ctrl: evt.ctrlKey, alt: evt.altKey, meta: evt.metaKey, \
-        repeat: evt.repeat}})";
+        repeat: evt.repeat}}}})",
+        lesson.slug
+    );
     // One level below the service root.
     let root = "../";
     page(
         Layout {
             root,
-            title: "Random",
-            crumbs: &[HOME, LESSONS, RANDOM],
+            title: lesson.name,
+            crumbs: vec![HOME, LESSONS, lesson.crumb()],
             student: Some(student),
             head: Some(html! {
                 link rel="stylesheet" href={ (root) "assets/style-question.css" };
@@ -380,7 +432,7 @@ async fn lesson_random(jar: CookieJar) -> Response {
     .into_response()
 }
 
-/// A key press on the random lesson page, along with the question it answers.
+/// A key press on a lesson page, along with the question it answers.
 #[derive(Deserialize)]
 #[allow(dead_code)] // The key details beyond `key` are received but not used yet.
 struct State {
@@ -410,11 +462,18 @@ struct State {
 /// then a new question is sent. Any other printable character is shown briefly in red,
 /// then cleared, and forfeits the points for the question.
 /// Keys that aren't printable characters are ignored.
-async fn lesson_random_key(jar: CookieJar, ReadSignals(state): ReadSignals<State>) -> Response {
+async fn lesson_key(
+    jar: CookieJar,
+    Path(slug): Path<String>,
+    ReadSignals(state): ReadSignals<State>,
+) -> Response {
+    let Some(lesson) = find_lesson(&slug) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     if current_student(&jar).is_none() {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if state.x > 9 || state.y > 9 {
+    if !lesson.ops.contains(&state.op) || state.x > 9 || state.y > 9 {
         return (StatusCode::BAD_REQUEST, "invalid question").into_response();
     }
     let Some(answer) = state.op.answer(state.x, state.y) else {
@@ -437,7 +496,7 @@ async fn lesson_random_key(jar: CookieJar, ReadSignals(state): ReadSignals<State
                 .to_string(),
             )));
             tokio::time::sleep(SHOW_ANSWER_FOR).await;
-            let Question { op, x, y } = random_question();
+            let Question { op, x, y } = lesson.random_question();
             yield Ok(Event::from(PatchSignals::new(
                 json!({
                     "op": op,
@@ -482,24 +541,20 @@ fn current_student(jar: &CookieJar) -> Option<&'static Student> {
 struct Crumb {
     name: &'static str,
     /// Path of the page relative to the service root.
-    path: &'static str,
+    path: Cow<'static, str>,
 }
 
 const HOME: Crumb = Crumb {
     name: "Home",
-    path: "",
+    path: Cow::Borrowed(""),
 };
 const PROFILE: Crumb = Crumb {
     name: "Profile",
-    path: "profile",
+    path: Cow::Borrowed("profile"),
 };
 const LESSONS: Crumb = Crumb {
     name: "Lessons",
-    path: "lessons",
-};
-const RANDOM: Crumb = Crumb {
-    name: "Random",
-    path: "lessons/random",
+    path: Cow::Borrowed("lessons"),
 };
 
 /// What the shared layout needs to know about a page.
@@ -510,7 +565,7 @@ struct Layout {
     root: &'static str,
     title: &'static str,
     /// Breadcrumbs from the home page down to this page.
-    crumbs: &'static [Crumb],
+    crumbs: Vec<Crumb>,
     /// The current student, shown on the right of the nav bar.
     student: Option<&'static Student>,
     /// Extra elements for the document head, such as scripts and stylesheets.

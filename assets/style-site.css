@@ -83,7 +83,7 @@ main {
 .menu button:hover { background: var(--border); }
 .welcome { text-align: center; }
 /* A centered column of equal, wide buttons; narrower on small screens. */
-.choices { width: min(20rem, 100%); margin: 0 auto; }
+.choices { width: min(24rem, 100%); margin: 0 auto; }
 .choices button,
 .choices .button { display: block; width: 100%; }
 .guest { margin-top: 2rem; }
