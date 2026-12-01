@@ -17,30 +17,41 @@
     border-radius: 1rem;
     box-shadow: 0 10px 30px hsl(222 60% 3% / 0.5);
 }
+/* Columns: the op, then tens and ones. An empty tens column takes no space. */
 .question {
     display: inline-grid;
-    grid-template-columns: auto auto;
-    column-gap: 0.3em;
+    grid-template-columns: auto auto auto;
     justify-items: center;
     align-items: center;
     font-size: 3rem;
     font-family: monospace;
     line-height: 1.2;
 }
+.question .op { grid-row: 2; grid-column: 1; margin-right: 0.3em; }
+.question .tens { grid-column: 2; }
+.question .ones { grid-column: 3; }
+.question .x { grid-row: 1; }
+.question .y { grid-row: 2; }
+.question .answer { grid-row: 4; }
+.question .answer.tens { margin-right: 0.06em; }
 .bar {
+    grid-row: 3;
     grid-column: 1 / -1;
     justify-self: stretch;
     border-top: 3px solid currentColor;
     margin: 0.1em 0 0.2em;
 }
+/* Just wide enough for one digit, so the digits of a number stay close together.
+   Gray, except for the active box, which the next digit typed goes in. */
 .answer {
     box-sizing: border-box;
-    width: 1.2em;
+    width: 0.8em;
     height: 1.2em;
-    border: 2px solid var(--accent);
+    border: 2px solid var(--border);
     border-radius: 0.2em;
     background: var(--bg);
     text-align: center;
     line-height: calc(1.2em - 4px);
 }
+.answer.active { border-color: var(--accent); }
 .answer.wrong { color: var(--error); }
