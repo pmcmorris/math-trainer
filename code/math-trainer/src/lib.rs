@@ -331,6 +331,14 @@ const ADD_DOUBLE_SINGLE_CARRY: Kind = Kind {
     answer: 10..=99,
 };
 
+/// A two-digit number minus a single digit, borrowing allowed, with a two-digit difference.
+const SUB_DOUBLE_SINGLE_BORROW: Kind = Kind {
+    op: Op::Subtract,
+    x: 10..=99,
+    y: 0..=9,
+    answer: 10..=99,
+};
+
 impl Kind {
     /// The answer to `x op y`, if the question is of this kind.
     fn answer(&self, op: Op, x: u8, y: u8) -> Option<u8> {
@@ -411,6 +419,13 @@ const ALL_LESSONS: &[Lesson] = &[
         kinds: &[SUB_SINGLE_NO_NEG],
     },
     Lesson {
+        slug: "sub-double-single-borrow",
+        name: "Subtraction: two digits minus one digit, with borrowing",
+        section: Section::Subtraction,
+        label: "Two digits minus one digit, with borrowing",
+        kinds: &[SUB_DOUBLE_SINGLE_BORROW],
+    },
+    Lesson {
         slug: "random",
         name: "Random",
         section: Section::Mixed,
@@ -419,6 +434,7 @@ const ALL_LESSONS: &[Lesson] = &[
             ADD_SINGLE_NO_CARRY,
             SUB_SINGLE_NO_NEG,
             ADD_DOUBLE_SINGLE_CARRY,
+            SUB_DOUBLE_SINGLE_BORROW,
         ],
     },
 ];
@@ -848,6 +864,20 @@ mod tests {
         assert_eq!(ADD_DOUBLE_SINGLE_CARRY.answer(Op::Add, 95, 4), Some(99));
         assert_eq!(ADD_DOUBLE_SINGLE_CARRY.answer(Op::Add, 95, 5), None);
         assert_eq!(ADD_DOUBLE_SINGLE_CARRY.answer(Op::Add, 5, 5), None);
+    }
+
+    #[test]
+    fn two_digit_subtraction_allows_borrowing_down_to_10() {
+        assert_eq!(
+            SUB_DOUBLE_SINGLE_BORROW.answer(Op::Subtract, 32, 5),
+            Some(27)
+        );
+        assert_eq!(
+            SUB_DOUBLE_SINGLE_BORROW.answer(Op::Subtract, 15, 5),
+            Some(10)
+        );
+        assert_eq!(SUB_DOUBLE_SINGLE_BORROW.answer(Op::Subtract, 12, 5), None);
+        assert_eq!(SUB_DOUBLE_SINGLE_BORROW.answer(Op::Subtract, 7, 5), None);
     }
 
     #[test]
