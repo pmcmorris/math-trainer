@@ -204,10 +204,17 @@ async fn lessons(jar: CookieJar) -> Response {
             ..Layout::default()
         },
         html! {
-            ul."choices" {
-                @for lesson in ALL_LESSONS {
-                    // Relative to the lessons page, which has no trailing slash.
-                    li { a."button" href={ "lessons/" (lesson.slug) } { (lesson.name) } }
+            div."lessons" {
+                @for section in Section::ALL {
+                    section {
+                        h2 { (section.name()) }
+                        ul."choices" {
+                            @for lesson in ALL_LESSONS.iter().filter(|lesson| lesson.section == section) {
+                                // Relative to the lessons page, which has no trailing slash.
+                                li { a."button" href={ "lessons/" (lesson.slug) } { (lesson.label) } }
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -345,11 +352,37 @@ impl Kind {
     }
 }
 
+/// A heading the lessons page groups lessons under.
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    Addition,
+    Subtraction,
+    Mixed,
+}
+
+impl Section {
+    /// The sections, in the order they are listed.
+    const ALL: [Section; 3] = [Section::Addition, Section::Subtraction, Section::Mixed];
+
+    fn name(self) -> &'static str {
+        match self {
+            Section::Addition => "Addition",
+            Section::Subtraction => "Subtraction",
+            Section::Mixed => "Mixed",
+        }
+    }
+}
+
 /// A lesson: a series of questions of the kinds it allows.
 struct Lesson {
     /// The lesson's URL segment, under `lessons/`.
     slug: &'static str,
+    /// The full name, used for the lesson page's title and breadcrumb.
     name: &'static str,
+    /// The section the lesson is listed under on the lessons page.
+    section: Section,
+    /// The lesson's button on the lessons page, which leaves out the section.
+    label: &'static str,
     /// The kinds of question the lesson asks; each question picks one with equal chance.
     kinds: &'static [Kind],
 }
@@ -359,21 +392,29 @@ const ALL_LESSONS: &[Lesson] = &[
     Lesson {
         slug: "add-single-no-carry",
         name: "Addition: single digits, no carrying",
+        section: Section::Addition,
+        label: "Single digits, no carrying",
         kinds: &[ADD_SINGLE_NO_CARRY],
-    },
-    Lesson {
-        slug: "sub-single-no-neg",
-        name: "Subtraction: single digits, no negatives",
-        kinds: &[SUB_SINGLE_NO_NEG],
     },
     Lesson {
         slug: "add-double-single-carry",
         name: "Addition: two digits plus one digit, with carrying",
+        section: Section::Addition,
+        label: "Two digits plus one digit, with carrying",
         kinds: &[ADD_DOUBLE_SINGLE_CARRY],
+    },
+    Lesson {
+        slug: "sub-single-no-neg",
+        name: "Subtraction: single digits, no negatives",
+        section: Section::Subtraction,
+        label: "Single digits, no negatives",
+        kinds: &[SUB_SINGLE_NO_NEG],
     },
     Lesson {
         slug: "random",
         name: "Random",
+        section: Section::Mixed,
+        label: "Random",
         kinds: &[
             ADD_SINGLE_NO_CARRY,
             SUB_SINGLE_NO_NEG,

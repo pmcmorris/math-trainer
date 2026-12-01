@@ -87,6 +87,7 @@ main {
 .choices button,
 .choices .button { display: block; width: 100%; }
 .guest { margin-top: 2rem; }
+.lessons h2 { text-align: center; }
 .details { display: grid; grid-template-columns: auto 1fr; gap: 0.5rem 1.5rem; }
 .details dt { color: var(--text-muted); }
 .details dd { margin: 0; }
