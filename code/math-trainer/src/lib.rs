@@ -206,12 +206,23 @@ async fn lessons(jar: CookieJar) -> Response {
         html! {
             div."lessons" {
                 @for section in Section::ALL {
+                    @let lessons: Vec<&Lesson> = ALL_LESSONS
+                        .iter()
+                        .filter(|lesson| lesson.section == section)
+                        .collect();
+                    @let (tiles, wide): (Vec<&Lesson>, Vec<&Lesson>) =
+                        lessons.into_iter().partition(|lesson| lesson.tile);
                     section {
                         h2 { (section.name()) }
-                        ul."choices" {
-                            @for lesson in ALL_LESSONS.iter().filter(|lesson| lesson.section == section) {
-                                // Relative to the lessons page, which has no trailing slash.
-                                li { a."button" href={ "lessons/" (lesson.slug) } { (lesson.label) } }
+                        // Tiles come first, in a grid, then the full-width buttons.
+                        @for (class, lessons) in [("tiles", tiles), ("choices", wide)] {
+                            @if !lessons.is_empty() {
+                                ul class=(class) {
+                                    @for lesson in lessons {
+                                        // Relative to the lessons page, which has no trailing slash.
+                                        li { a."button" href={ "lessons/" (lesson.slug) } { (lesson.label) } }
+                                    }
+                                }
                             }
                         }
                     }
@@ -250,16 +261,19 @@ enum Op {
     Add,
     #[serde(rename = "-")]
     Subtract,
+    #[serde(rename = "*")]
+    Multiply,
 }
 
 impl Op {
-    const ALL: [Op; 2] = [Op::Add, Op::Subtract];
+    const ALL: [Op; 3] = [Op::Add, Op::Subtract, Op::Multiply];
 
     /// The value sent in signals. Matches the serde names above.
     fn signal(self) -> &'static str {
         match self {
             Op::Add => "+",
             Op::Subtract => "-",
+            Op::Multiply => "*",
         }
     }
 
@@ -269,7 +283,26 @@ impl Op {
             Op::Add => "+",
             // The true minus sign (U+2212), which is as wide as `+`.
             Op::Subtract => "\u{2212}",
+            // The multiplication sign (U+00D7).
+            Op::Multiply => "\u{00D7}",
         }
+    }
+
+    /// Whether answers are typed left to right, from the highest digit down, rather than
+    /// ones first, the way the sum is worked out on paper.
+    fn left_to_right(self) -> bool {
+        matches!(self, Op::Multiply)
+    }
+
+    /// A Datastar expression for whether answers to the `op` signal's questions are typed
+    /// left to right, such as `({"*":true,"+":false,"-":false})[$op]`, built from
+    /// [`Op::left_to_right`].
+    fn left_to_right_expression() -> String {
+        let directions: serde_json::Map<String, serde_json::Value> = Op::ALL
+            .iter()
+            .map(|op| (op.signal().into(), op.left_to_right().into()))
+            .collect();
+        format!("({})[$op]", serde_json::Value::Object(directions))
     }
 
     /// A Datastar expression that shows the symbol for the `op` signal, such as
@@ -287,6 +320,7 @@ impl Op {
         match self {
             Op::Add => x.checked_add(y),
             Op::Subtract => x.checked_sub(y),
+            Op::Multiply => x.checked_mul(y),
         }
     }
 }
@@ -339,6 +373,42 @@ const SUB_DOUBLE_SINGLE_BORROW: Kind = Kind {
     answer: 10..=99,
 };
 
+/// The times table of `n`: `n` on top times a digit from 2 to 9, or a digit from 2 to 9
+/// times `n` below, so a lesson with both asks either way round with equal chance.
+/// Times 0 and times 1 are left out as too easy to practice on their own.
+const fn times_table(n: u8) -> [Kind; 2] {
+    [
+        Kind {
+            op: Op::Multiply,
+            x: n..=n,
+            y: 2..=9,
+            answer: 0..=u8::MAX,
+        },
+        Kind {
+            op: Op::Multiply,
+            x: 2..=9,
+            y: n..=n,
+            answer: 0..=u8::MAX,
+        },
+    ]
+}
+
+/// The times tables of 2 through 12, mixed, either way round, including times 0 and times 1.
+const MUL_TABLES_RANDOM: [Kind; 2] = [
+    Kind {
+        op: Op::Multiply,
+        x: 2..=12,
+        y: 0..=9,
+        answer: 0..=u8::MAX,
+    },
+    Kind {
+        op: Op::Multiply,
+        x: 0..=9,
+        y: 2..=12,
+        answer: 0..=u8::MAX,
+    },
+];
+
 impl Kind {
     /// The answer to `x op y`, if the question is of this kind.
     fn answer(&self, op: Op, x: u8, y: u8) -> Option<u8> {
@@ -365,17 +435,24 @@ impl Kind {
 enum Section {
     Addition,
     Subtraction,
+    Multiplication,
     Mixed,
 }
 
 impl Section {
     /// The sections, in the order they are listed.
-    const ALL: [Section; 3] = [Section::Addition, Section::Subtraction, Section::Mixed];
+    const ALL: [Section; 4] = [
+        Section::Addition,
+        Section::Subtraction,
+        Section::Multiplication,
+        Section::Mixed,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Section::Addition => "Addition",
             Section::Subtraction => "Subtraction",
+            Section::Multiplication => "Multiplication",
             Section::Mixed => "Mixed",
         }
     }
@@ -391,6 +468,9 @@ struct Lesson {
     section: Section,
     /// The lesson's button on the lessons page, which leaves out the section.
     label: &'static str,
+    /// Whether the button is a small tile in a grid, for a short label in a long run of
+    /// similar lessons, rather than a full-width button.
+    tile: bool,
     /// The kinds of question the lesson asks; each question picks one with equal chance.
     kinds: &'static [Kind],
 }
@@ -402,6 +482,7 @@ const ALL_LESSONS: &[Lesson] = &[
         name: "Addition: single digits, no carrying",
         section: Section::Addition,
         label: "Single digits, no carrying",
+        tile: false,
         kinds: &[ADD_SINGLE_NO_CARRY],
     },
     Lesson {
@@ -409,6 +490,7 @@ const ALL_LESSONS: &[Lesson] = &[
         name: "Addition: two digits plus one digit, with carrying",
         section: Section::Addition,
         label: "Two digits plus one digit, with carrying",
+        tile: false,
         kinds: &[ADD_DOUBLE_SINGLE_CARRY],
     },
     Lesson {
@@ -416,6 +498,7 @@ const ALL_LESSONS: &[Lesson] = &[
         name: "Subtraction: single digits, no negatives",
         section: Section::Subtraction,
         label: "Single digits, no negatives",
+        tile: false,
         kinds: &[SUB_SINGLE_NO_NEG],
     },
     Lesson {
@@ -423,13 +506,111 @@ const ALL_LESSONS: &[Lesson] = &[
         name: "Subtraction: two digits minus one digit, with borrowing",
         section: Section::Subtraction,
         label: "Two digits minus one digit, with borrowing",
+        tile: false,
         kinds: &[SUB_DOUBLE_SINGLE_BORROW],
+    },
+    Lesson {
+        slug: "mul-times-2",
+        name: "Multiplication: times 2",
+        section: Section::Multiplication,
+        label: "Times 2",
+        tile: true,
+        kinds: &times_table(2),
+    },
+    Lesson {
+        slug: "mul-times-3",
+        name: "Multiplication: times 3",
+        section: Section::Multiplication,
+        label: "Times 3",
+        tile: true,
+        kinds: &times_table(3),
+    },
+    Lesson {
+        slug: "mul-times-4",
+        name: "Multiplication: times 4",
+        section: Section::Multiplication,
+        label: "Times 4",
+        tile: true,
+        kinds: &times_table(4),
+    },
+    Lesson {
+        slug: "mul-times-5",
+        name: "Multiplication: times 5",
+        section: Section::Multiplication,
+        label: "Times 5",
+        tile: true,
+        kinds: &times_table(5),
+    },
+    Lesson {
+        slug: "mul-times-6",
+        name: "Multiplication: times 6",
+        section: Section::Multiplication,
+        label: "Times 6",
+        tile: true,
+        kinds: &times_table(6),
+    },
+    Lesson {
+        slug: "mul-times-7",
+        name: "Multiplication: times 7",
+        section: Section::Multiplication,
+        label: "Times 7",
+        tile: true,
+        kinds: &times_table(7),
+    },
+    Lesson {
+        slug: "mul-times-8",
+        name: "Multiplication: times 8",
+        section: Section::Multiplication,
+        label: "Times 8",
+        tile: true,
+        kinds: &times_table(8),
+    },
+    Lesson {
+        slug: "mul-times-9",
+        name: "Multiplication: times 9",
+        section: Section::Multiplication,
+        label: "Times 9",
+        tile: true,
+        kinds: &times_table(9),
+    },
+    Lesson {
+        slug: "mul-times-10",
+        name: "Multiplication: times 10",
+        section: Section::Multiplication,
+        label: "Times 10",
+        tile: true,
+        kinds: &times_table(10),
+    },
+    Lesson {
+        slug: "mul-times-11",
+        name: "Multiplication: times 11",
+        section: Section::Multiplication,
+        label: "Times 11",
+        tile: true,
+        kinds: &times_table(11),
+    },
+    Lesson {
+        slug: "mul-times-12",
+        name: "Multiplication: times 12",
+        section: Section::Multiplication,
+        label: "Times 12",
+        tile: true,
+        kinds: &times_table(12),
+    },
+    Lesson {
+        slug: "mul-random",
+        name: "Multiplication: random",
+        section: Section::Multiplication,
+        label: "Random",
+        tile: false,
+        kinds: &MUL_TABLES_RANDOM,
     },
     Lesson {
         slug: "random",
         name: "Random",
         section: Section::Mixed,
         label: "Random",
+        tile: false,
         kinds: &[
             ADD_SINGLE_NO_CARRY,
             SUB_SINGLE_NO_NEG,
@@ -462,44 +643,84 @@ impl Lesson {
     }
 }
 
-/// The digits of a number in the order they are typed: ones first, like adding on paper.
-fn typing_order(n: u8) -> String {
-    n.to_string().chars().rev().collect()
+/// The digits of an answer in the order they are typed: ones first, the way addition and
+/// subtraction are worked out on paper, or left to right for ops that type that way.
+fn typing_order(op: Op, n: u8) -> String {
+    let digits = n.to_string();
+    if op.left_to_right() {
+        digits
+    } else {
+        digits.chars().rev().collect()
+    }
 }
 
-/// The tens digit of a number as shown on the page, or nothing for a single digit.
-fn tens_digit(n: u8) -> String {
-    if n > 9 {
-        (n / 10 % 10).to_string()
+/// Where the answer digit at `place` (0 for ones) comes in the typing order of an answer
+/// with `digits` digits, or `None` if the answer has no digit at that place.
+fn typing_index(left_to_right: bool, digits: usize, place: usize) -> Option<usize> {
+    if place >= digits {
+        None
+    } else if left_to_right {
+        Some(digits - 1 - place)
+    } else {
+        Some(place)
+    }
+}
+
+/// A Datastar expression for [`typing_index`] of the answer box at `place`.
+fn typing_index_expression(place: usize) -> String {
+    format!(
+        "({} ? $digits - 1 - {place} : {place})",
+        Op::left_to_right_expression()
+    )
+}
+
+/// The digit columns of a question, by place value, as (place, class name), in the order
+/// they are laid out: hundreds, tens, ones.
+const PLACES: [(u32, &str); 3] = [(2, "hundreds"), (1, "tens"), (0, "ones")];
+
+/// The digit of a number at a place value (0 for ones) as shown on the page, or nothing
+/// if the number has no digit there. The ones digit is always shown.
+fn place_digit(n: u8, place: u32) -> String {
+    let unit = 10u32.pow(place);
+    if place == 0 || u32::from(n) >= unit {
+        (u32::from(n) / unit % 10).to_string()
     } else {
         String::new()
     }
 }
 
-/// A Datastar expression for the tens digit of a signal, matching [`tens_digit`].
-fn tens_expression(signal: &str) -> String {
-    format!("${signal} > 9 ? Math.floor(${signal} / 10) % 10 : ''")
+/// A Datastar expression for the digit of a signal at a place value, matching [`place_digit`].
+fn place_digit_expression(signal: &str, place: u32) -> String {
+    let unit = 10u32.pow(place);
+    if place == 0 {
+        format!("${signal} % 10")
+    } else {
+        format!("${signal} >= {unit} ? Math.floor(${signal} / {unit}) % 10 : ''")
+    }
 }
 
 /// A Datastar expression for the text of the answer box at `place` (0 for ones,
 /// 1 for tens): the digit typed there, or a wrong key being shown in the next box.
 fn answer_box_text(place: usize) -> String {
-    format!("$answer.length > {place} ? $answer[{place}] : $answer.length == {place} ? $wrong : ''")
+    let i = typing_index_expression(place);
+    format!("$answer.length > {i} ? $answer[{i}] : $answer.length == {i} ? $wrong : ''")
 }
 
 /// A Datastar expression for whether the answer box at `place` shows a wrong key.
 fn answer_box_wrong(place: usize) -> String {
-    format!("$answer.length == {place} && $wrong != ''")
+    let i = typing_index_expression(place);
+    format!("$answer.length == {i} && $wrong != ''")
 }
 
 /// A Datastar expression for whether the answer box at `place` is the one the next
 /// digit goes in.
 fn answer_box_active(place: usize) -> String {
-    format!("$answer.length == {place}")
+    let i = typing_index_expression(place);
+    format!("$answer.length == {i}")
 }
 
 /// Lesson page: asks a question of one of the lesson's kinds and waits for the
-/// answer digits to be typed, ones first.
+/// answer digits to be typed, in the op's typing order.
 async fn lesson(jar: CookieJar, Path(slug): Path<String>) -> Response {
     let Some(lesson) = find_lesson(&slug) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -511,7 +732,7 @@ async fn lesson(jar: CookieJar, Path(slug): Path<String>) -> Response {
     let Question { op, x, y } = lesson.random_question();
     let digits = lesson
         .answer(op, x, y)
-        .map_or(1, |answer| typing_order(answer).len());
+        .map_or(1, |answer| answer.to_string().len());
     let signals = json!({
         "op": op,
         "x": x,
@@ -525,7 +746,7 @@ async fn lesson(jar: CookieJar, Path(slug): Path<String>) -> Response {
         "mistake": false,
         "score": 0,
         "lastAward": "",
-        // The correct digits typed so far, in typing order (ones first).
+        // The correct digits typed so far, in typing order (see `typing_order`).
         "answer": "",
         // A wrong key being shown in red in the next answer box, or empty.
         "wrong": "",
@@ -578,25 +799,30 @@ async fn lesson(jar: CookieJar, Path(slug): Path<String>) -> Response {
                 // with the digits lined up in tens and ones columns. The tens column is
                 // empty, and takes no space, for single-digit questions.
                 div."question" {
-                    span."x"."tens" data-text=(tens_expression("x")) { (tens_digit(x)) }
-                    span."x"."ones" data-text="$x % 10" { (x % 10) }
+                    @for (place, column) in PLACES {
+                        span.x.(column) data-text=(place_digit_expression("x", place)) {
+                            (place_digit(x, place))
+                        }
+                    }
                     span."op" data-text=(Op::symbol_expression()) { (op.symbol()) }
-                    span."y"."tens" data-text=(tens_expression("y")) { (tens_digit(y)) }
-                    span."y"."ones" data-text="$y % 10" { (y % 10) }
+                    @for (place, column) in PLACES {
+                        span.y.(column) data-text=(place_digit_expression("y", place)) {
+                            (place_digit(y, place))
+                        }
+                    }
                     span."bar" {}
-                    span."answer"."tens"
-                        style=[(digits < 2).then_some("display: none")]
-                        data-show="$digits > 1"
-                        data-text=(answer_box_text(1))
-                        "data-class:wrong"=(answer_box_wrong(1))
-                        "data-class:active"=(answer_box_active(1))
-                    {}
-                    // The ones digit is typed first, so its box starts out active.
-                    span."answer"."ones"."active"
-                        data-text=(answer_box_text(0))
-                        "data-class:wrong"=(answer_box_wrong(0))
-                        "data-class:active"=(answer_box_active(0))
-                    {}
+                    // One box per answer digit. The box typed first starts out active.
+                    @for (place, column) in PLACES {
+                        @let place = place as usize;
+                        span."answer".(column)
+                            .active[typing_index(op.left_to_right(), digits, place) == Some(0)]
+                            style=[(digits <= place).then_some("display: none")]
+                            data-show=[(place > 0).then(|| format!("$digits > {place}"))]
+                            data-text=(answer_box_text(place))
+                            "data-class:wrong"=(answer_box_wrong(place))
+                            "data-class:active"=(answer_box_active(place))
+                        {}
+                    }
                 }
             }
         },
@@ -614,7 +840,7 @@ struct State {
     y: u8,
     /// Number of the current question, counting from 1.
     question: u32,
-    /// The correct digits typed so far, in typing order (ones first).
+    /// The correct digits typed so far, in typing order (see `typing_order`).
     answer: String,
     /// Whether a wrong key has been pressed for this question.
     mistake: bool,
@@ -632,7 +858,7 @@ struct State {
     repeat: bool,
 }
 
-/// Checks a key press against the next digit of the answer, typed ones first.
+/// Checks a key press against the next digit of the answer, in the op's typing order.
 /// A correct digit is added to the answer; once the answer is complete it is shown
 /// briefly with the points it earned, then a new question is sent. Any other printable
 /// character is shown briefly in red in the next answer box, then cleared, and forfeits
@@ -651,7 +877,7 @@ async fn lesson_key(
     let Some(answer) = lesson.answer(state.op, state.x, state.y) else {
         return (StatusCode::BAD_REQUEST, "invalid question").into_response();
     };
-    let expected = typing_order(answer);
+    let expected = typing_order(state.op, answer);
     let Some(next) = expected
         .strip_prefix(state.answer.as_str())
         .and_then(|rest| rest.chars().next())
@@ -683,7 +909,7 @@ async fn lesson_key(
             )));
             tokio::time::sleep(SHOW_ANSWER_FOR).await;
             let Question { op, x, y } = lesson.random_question();
-            let digits = lesson.answer(op, x, y).map_or(1, |answer| typing_order(answer).len());
+            let digits = lesson.answer(op, x, y).map_or(1, |answer| answer.to_string().len());
             yield Ok(Event::from(PatchSignals::new(
                 json!({
                     "op": op,
@@ -835,6 +1061,18 @@ fn page(layout: Layout, body: Markup) -> Markup {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn every_lesson_page_renders() {
+        let jar = CookieJar::new().add(Cookie::new(STUDENT_COOKIE, GUEST.id));
+        for lesson in ALL_LESSONS {
+            // Enough loads to see questions with every answer length the lesson has.
+            for _ in 0..200 {
+                let response = super::lesson(jar.clone(), Path(lesson.slug.to_string())).await;
+                assert_eq!(response.status(), StatusCode::OK, "{}", lesson.slug);
+            }
+        }
+    }
+
     #[test]
     fn op_signal_matches_serde_name() {
         for op in Op::ALL {
@@ -881,9 +1119,53 @@ mod tests {
     }
 
     #[test]
-    fn answers_are_typed_ones_first() {
-        assert_eq!(typing_order(32), "23");
-        assert_eq!(typing_order(7), "7");
+    fn times_tables_go_either_way_round() {
+        let [on_top, below] = times_table(7);
+        assert_eq!(on_top.answer(Op::Multiply, 7, 8), Some(56));
+        assert_eq!(below.answer(Op::Multiply, 8, 7), Some(56));
+        assert_eq!(on_top.answer(Op::Multiply, 8, 7), None);
+        let [on_top, _] = times_table(12);
+        assert_eq!(on_top.answer(Op::Multiply, 12, 9), Some(108));
+    }
+
+    #[test]
+    fn only_random_multiplication_has_times_0_and_1() {
+        for [on_top, below] in (2..=12).map(times_table) {
+            for small in [0, 1] {
+                assert_eq!(on_top.answer(Op::Multiply, *on_top.x.start(), small), None);
+                assert_eq!(below.answer(Op::Multiply, small, *below.y.start()), None);
+            }
+        }
+        let [on_top, below] = MUL_TABLES_RANDOM;
+        assert_eq!(on_top.answer(Op::Multiply, 7, 0), Some(0));
+        assert_eq!(below.answer(Op::Multiply, 1, 7), Some(7));
+    }
+
+    #[test]
+    fn place_digits_match_place_values() {
+        assert_eq!(place_digit(108, 2), "1");
+        assert_eq!(place_digit(108, 1), "0");
+        assert_eq!(place_digit(108, 0), "8");
+        assert_eq!(place_digit(7, 1), "");
+        assert_eq!(place_digit(0, 0), "0");
+    }
+
+    #[test]
+    fn addition_and_subtraction_answers_are_typed_ones_first() {
+        assert_eq!(typing_order(Op::Add, 32), "23");
+        assert_eq!(typing_order(Op::Subtract, 7), "7");
+    }
+
+    #[test]
+    fn multiplication_answers_are_typed_left_to_right() {
+        assert_eq!(typing_order(Op::Multiply, 108), "108");
+        // The hundreds box of 108 is typed first, the ones box last.
+        assert_eq!(typing_index(true, 3, 2), Some(0));
+        assert_eq!(typing_index(true, 3, 0), Some(2));
+        assert_eq!(typing_index(false, 3, 0), Some(0));
+        // Boxes past the answer's digits aren't shown and have no place in the order.
+        assert_eq!(typing_index(true, 2, 2), None);
+        assert_eq!(typing_index(false, 1, 1), None);
     }
 
     #[test]
