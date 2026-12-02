@@ -263,10 +263,12 @@ enum Op {
     Subtract,
     #[serde(rename = "*")]
     Multiply,
+    #[serde(rename = "/")]
+    Divide,
 }
 
 impl Op {
-    const ALL: [Op; 3] = [Op::Add, Op::Subtract, Op::Multiply];
+    const ALL: [Op; 4] = [Op::Add, Op::Subtract, Op::Multiply, Op::Divide];
 
     /// The value sent in signals. Matches the serde names above.
     fn signal(self) -> &'static str {
@@ -274,6 +276,7 @@ impl Op {
             Op::Add => "+",
             Op::Subtract => "-",
             Op::Multiply => "*",
+            Op::Divide => "/",
         }
     }
 
@@ -285,13 +288,15 @@ impl Op {
             Op::Subtract => "\u{2212}",
             // The multiplication sign (U+00D7).
             Op::Multiply => "\u{00D7}",
+            // The division sign (U+00F7).
+            Op::Divide => "\u{00F7}",
         }
     }
 
     /// Whether answers are typed left to right, from the highest digit down, rather than
     /// ones first, the way the sum is worked out on paper.
     fn left_to_right(self) -> bool {
-        matches!(self, Op::Multiply)
+        matches!(self, Op::Multiply | Op::Divide)
     }
 
     /// A Datastar expression for whether answers to the `op` signal's questions are typed
@@ -315,12 +320,13 @@ impl Op {
         format!("({})[$op]", serde_json::Value::Object(symbols))
     }
 
-    /// The result of `x op y`, if it is a `u8`.
+    /// The result of `x op y`, if it is a `u8`. Division must come out exact.
     fn apply(self, x: u8, y: u8) -> Option<u8> {
         match self {
             Op::Add => x.checked_add(y),
             Op::Subtract => x.checked_sub(y),
             Op::Multiply => x.checked_mul(y),
+            Op::Divide => (y != 0 && x.is_multiple_of(y)).then(|| x / y),
         }
     }
 }
@@ -409,6 +415,36 @@ const MUL_TABLES_RANDOM: [Kind; 2] = [
     },
 ];
 
+/// Division by `n`: a multiple of `n` divided by `n`, with an answer from 2 to 9, the
+/// reverse of [`times_table`]`(n)`.
+const fn divide_by(n: u8) -> Kind {
+    Kind {
+        op: Op::Divide,
+        x: 2 * n..=9 * n,
+        y: n..=n,
+        answer: 2..=9,
+    }
+}
+
+/// Division facts for the times tables of 2 through 12, mixed: the reverse of every
+/// [`MUL_TABLES_RANDOM`] question, including dividing by 1 and answers of 0 and 1.
+const DIV_TABLES_RANDOM: [Kind; 2] = [
+    // Divided by the table's number, such as 56 ÷ 7 = 8 or 0 ÷ 7 = 0.
+    Kind {
+        op: Op::Divide,
+        x: 0..=108,
+        y: 2..=12,
+        answer: 0..=9,
+    },
+    // Divided by the other number, such as 56 ÷ 8 = 7 or 7 ÷ 1 = 7.
+    Kind {
+        op: Op::Divide,
+        x: 0..=108,
+        y: 1..=9,
+        answer: 2..=12,
+    },
+];
+
 impl Kind {
     /// The answer to `x op y`, if the question is of this kind.
     fn answer(&self, op: Op, x: u8, y: u8) -> Option<u8> {
@@ -436,15 +472,17 @@ enum Section {
     Addition,
     Subtraction,
     Multiplication,
+    Division,
     Mixed,
 }
 
 impl Section {
     /// The sections, in the order they are listed.
-    const ALL: [Section; 4] = [
+    const ALL: [Section; 5] = [
         Section::Addition,
         Section::Subtraction,
         Section::Multiplication,
+        Section::Division,
         Section::Mixed,
     ];
 
@@ -453,6 +491,7 @@ impl Section {
             Section::Addition => "Addition",
             Section::Subtraction => "Subtraction",
             Section::Multiplication => "Multiplication",
+            Section::Division => "Division",
             Section::Mixed => "Mixed",
         }
     }
@@ -604,6 +643,102 @@ const ALL_LESSONS: &[Lesson] = &[
         label: "Random",
         tile: false,
         kinds: &MUL_TABLES_RANDOM,
+    },
+    Lesson {
+        slug: "div-by-2",
+        name: "Division: divide by 2",
+        section: Section::Division,
+        label: "Divide by 2",
+        tile: true,
+        kinds: &[divide_by(2)],
+    },
+    Lesson {
+        slug: "div-by-3",
+        name: "Division: divide by 3",
+        section: Section::Division,
+        label: "Divide by 3",
+        tile: true,
+        kinds: &[divide_by(3)],
+    },
+    Lesson {
+        slug: "div-by-4",
+        name: "Division: divide by 4",
+        section: Section::Division,
+        label: "Divide by 4",
+        tile: true,
+        kinds: &[divide_by(4)],
+    },
+    Lesson {
+        slug: "div-by-5",
+        name: "Division: divide by 5",
+        section: Section::Division,
+        label: "Divide by 5",
+        tile: true,
+        kinds: &[divide_by(5)],
+    },
+    Lesson {
+        slug: "div-by-6",
+        name: "Division: divide by 6",
+        section: Section::Division,
+        label: "Divide by 6",
+        tile: true,
+        kinds: &[divide_by(6)],
+    },
+    Lesson {
+        slug: "div-by-7",
+        name: "Division: divide by 7",
+        section: Section::Division,
+        label: "Divide by 7",
+        tile: true,
+        kinds: &[divide_by(7)],
+    },
+    Lesson {
+        slug: "div-by-8",
+        name: "Division: divide by 8",
+        section: Section::Division,
+        label: "Divide by 8",
+        tile: true,
+        kinds: &[divide_by(8)],
+    },
+    Lesson {
+        slug: "div-by-9",
+        name: "Division: divide by 9",
+        section: Section::Division,
+        label: "Divide by 9",
+        tile: true,
+        kinds: &[divide_by(9)],
+    },
+    Lesson {
+        slug: "div-by-10",
+        name: "Division: divide by 10",
+        section: Section::Division,
+        label: "Divide by 10",
+        tile: true,
+        kinds: &[divide_by(10)],
+    },
+    Lesson {
+        slug: "div-by-11",
+        name: "Division: divide by 11",
+        section: Section::Division,
+        label: "Divide by 11",
+        tile: true,
+        kinds: &[divide_by(11)],
+    },
+    Lesson {
+        slug: "div-by-12",
+        name: "Division: divide by 12",
+        section: Section::Division,
+        label: "Divide by 12",
+        tile: true,
+        kinds: &[divide_by(12)],
+    },
+    Lesson {
+        slug: "div-random",
+        name: "Division: random",
+        section: Section::Division,
+        label: "Random",
+        tile: false,
+        kinds: &DIV_TABLES_RANDOM,
     },
     Lesson {
         slug: "random",
@@ -1139,6 +1274,32 @@ mod tests {
         let [on_top, below] = MUL_TABLES_RANDOM;
         assert_eq!(on_top.answer(Op::Multiply, 7, 0), Some(0));
         assert_eq!(below.answer(Op::Multiply, 1, 7), Some(7));
+    }
+
+    #[test]
+    fn division_is_the_reverse_of_the_times_tables() {
+        assert_eq!(divide_by(7).answer(Op::Divide, 56, 7), Some(8));
+        assert_eq!(divide_by(12).answer(Op::Divide, 108, 12), Some(9));
+        // Answers of 0 and 1, and inexact division, are left out.
+        assert_eq!(divide_by(7).answer(Op::Divide, 7, 7), None);
+        assert_eq!(divide_by(7).answer(Op::Divide, 0, 7), None);
+        assert_eq!(divide_by(7).answer(Op::Divide, 57, 7), None);
+    }
+
+    #[test]
+    fn random_division_includes_0_1_and_dividing_by_1() {
+        let answer = |x, y| {
+            DIV_TABLES_RANDOM
+                .iter()
+                .find_map(|kind| kind.answer(Op::Divide, x, y))
+        };
+        assert_eq!(answer(0, 7), Some(0));
+        assert_eq!(answer(7, 7), Some(1));
+        assert_eq!(answer(7, 1), Some(7));
+        assert_eq!(answer(108, 9), Some(12));
+        assert_eq!(answer(56, 8), Some(7));
+        assert_eq!(answer(7, 0), None);
+        assert_eq!(answer(13, 1), None);
     }
 
     #[test]

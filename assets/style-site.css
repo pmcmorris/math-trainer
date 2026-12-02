@@ -83,7 +83,7 @@ main {
 .menu button:hover { background: var(--border); }
 .welcome { text-align: center; }
 /* A centered column of equal, wide buttons; narrower on small screens. */
-.choices { width: min(24rem, 100%); margin: 0 auto; }
+.choices { width: min(28rem, 100%); margin: 0 auto; }
 .choices button,
 .choices .button { display: block; width: 100%; }
 .guest { margin-top: 2rem; }
@@ -95,7 +95,7 @@ main {
     flex-wrap: wrap;
     justify-content: center;
     gap: 0.5rem;
-    width: min(24rem, 100%);
+    width: min(28rem, 100%);
     margin: 0 auto;
 }
 .tiles li { flex: 0 0 calc((100% - 1.5rem) / 4); margin: 0; }
