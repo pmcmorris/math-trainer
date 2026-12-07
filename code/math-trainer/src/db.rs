@@ -385,6 +385,8 @@ pub struct DayTotals {
     pub questions: i64,
     /// Questions answered without any wrong key.
     pub clean: i64,
+    /// Digits in the answers to the day's questions.
+    pub digits: i64,
     pub points: i64,
 }
 
@@ -404,10 +406,13 @@ pub async fn daily_totals(
                  SUM(s.practice_ms) AS practice_ms, \
                  SUM(q.questions) AS questions, \
                  SUM(q.clean) AS clean, \
+                 SUM(q.digits) AS digits, \
                  SUM(q.points) AS points \
              FROM practice_sessions s \
              JOIN (SELECT session_id, COUNT(*) AS questions, \
-                       SUM(mistake = 0) AS clean, SUM(points) AS points \
+                       SUM(mistake = 0) AS clean, \
+                       SUM(length(CAST(answer AS TEXT))) AS digits, \
+                       SUM(points) AS points \
                    FROM answers GROUP BY session_id) q ON q.session_id = s.id \
              WHERE s.student_id = ?1 AND s.started_at >= ?2 \
              GROUP BY 1 \
@@ -423,6 +428,7 @@ pub async fn daily_totals(
              COALESCE(p.practice_ms, 0) AS practice_ms, \
              COALESCE(p.questions, 0) AS questions, \
              COALESCE(p.clean, 0) AS clean, \
+             COALESCE(p.digits, 0) AS digits, \
              COALESCE(p.points, 0) AS points \
          FROM days d LEFT JOIN practiced p ON p.date = d.date \
          WHERE d.date IS NOT NULL \
@@ -568,6 +574,9 @@ mod tests {
                 (10_000, 4, 4, 16)
             ]
         );
+        // Each session's answers, 7 and 14, have 3 digits.
+        let digits: Vec<i64> = days.iter().map(|day| day.digits).collect();
+        assert_eq!(digits, [3, 0, 0, 6]);
         let date: String = sqlx::query_scalar("SELECT date('now', 'localtime')")
             .fetch_one(&db)
             .await

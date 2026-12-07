@@ -437,8 +437,8 @@ fn picker(signal: &str, label: &str, options: &[(&str, &str)]) -> Markup {
     }
 }
 
-/// Charts of a period's practice minutes, questions, points and accuracy on each day,
-/// oldest first.
+/// Charts of a period's practice minutes, questions, points, accuracy and speed on each
+/// day, oldest first.
 fn daily_charts(days: &[db::DayTotals]) -> Markup {
     // A week's days are labeled by weekday; longer runs by date, as fewer are labeled.
     let by_weekday = days.len() <= 7;
@@ -487,6 +487,16 @@ fn daily_charts(days: &[db::DayTotals]) -> Markup {
                 (chart::percent_line(
                     "Accuracy per day",
                     &points(|day| (day.clean as f64 * 100.0 / day.questions as f64).round()),
+                ))
+            }
+            figure {
+                figcaption { "Digits per second" }
+                // Practice time counts each answer up to its limit, so a pause does not
+                // make a day look slow.
+                (chart::rate_line(
+                    "Digits per second each day",
+                    &points(|day| day.digits as f64 * 1000.0 / day.practice_ms.max(1) as f64),
+                    "digits per second",
                 ))
             }
         }
@@ -1997,7 +2007,7 @@ mod tests {
         // The longer periods choose between charts and tables, with charts shown and
         // tables hidden to begin with; today has only tables.
         assert_eq!(page.matches(r#"aria-label="View""#).count(), 2, "{page}");
-        assert_eq!(page.matches(r#"<svg class="chart""#).count(), 8, "{page}");
+        assert_eq!(page.matches(r#"<svg class="chart""#).count(), 10, "{page}");
         assert_eq!(
             page.matches(r#"style="display: none" data-show="$_view == 'tables'""#)
                 .count(),
@@ -2181,6 +2191,7 @@ mod tests {
             practice_ms: 0,
             questions: 0,
             clean: 0,
+            digits: 0,
             points: 0,
         };
         assert_eq!(day_label(&day("2026-12-07", 1)), "Mon, Dec 7");

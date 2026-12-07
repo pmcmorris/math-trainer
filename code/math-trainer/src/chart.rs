@@ -80,7 +80,49 @@ pub fn percent_line(name: &str, points: &[Point]) -> Markup {
         low: (least / 10.0).floor() * 10.0,
         high: 100.0,
     };
-    let ticks = [frame.low, (frame.low + 100.0) / 2.0, 100.0];
+    line(
+        name,
+        points,
+        &frame,
+        |value| format!("{value}%"),
+        |value| format!("{value:.0}%"),
+    )
+}
+
+/// A line through each day's rate, such as digits per second, with a dot on each day,
+/// joining across days without a value as [`percent_line`] does. The scale runs from zero
+/// to a round number at or above the highest rate, and each dot's title gives its rate to
+/// two decimal places, followed by `unit`.
+pub fn rate_line(name: &str, points: &[Point], unit: &str) -> Markup {
+    let most = points
+        .iter()
+        .filter_map(|point| point.value)
+        .fold(0.0, f64::max);
+    let frame = Frame {
+        days: points.len(),
+        low: 0.0,
+        high: nice_ceiling(most),
+    };
+    line(
+        name,
+        points,
+        &frame,
+        |value| value.to_string(),
+        |value| format!("{value:.2} {unit}"),
+    )
+}
+
+/// A line through each day's value in `frame`, with a dot on each day, joining across
+/// days without a value. Grid lines are at the bottom, middle and top of the scale, labeled
+/// with `tick_label`; each dot's title is its day and `value_label`.
+fn line(
+    name: &str,
+    points: &[Point],
+    frame: &Frame,
+    tick_label: impl Fn(f64) -> String,
+    value_label: impl Fn(f64) -> String,
+) -> Markup {
+    let ticks = [frame.low, (frame.low + frame.high) / 2.0, frame.high];
     // One stroke through the days with values, skipping those without.
     let mut path = String::new();
     for (i, value) in points
@@ -97,12 +139,12 @@ pub fn percent_line(name: &str, points: &[Point]) -> Markup {
     }
     html! {
         svg."chart" viewBox=(format!("0 0 {WIDTH} {HEIGHT}")) role="img" aria-label=(name) {
-            (frame.axes(&ticks, points, |value| format!("{value}%")))
+            (frame.axes(&ticks, points, tick_label))
             path."line" d=(path.trim_end()) {}
             @for (i, point) in points.iter().enumerate() {
                 @if let Some(value) = point.value {
                     circle."dot" cx=(round(frame.x(i))) cy=(round(frame.y(value))) r="3.5" {
-                        title { (point.day) ": " (format!("{value:.0}%")) }
+                        title { (point.day) ": " (value_label(value)) }
                     }
                 }
             }
@@ -241,6 +283,20 @@ mod tests {
         assert_eq!(path.matches('L').count(), 2);
         assert_eq!(chart.matches("<circle").count(), 3);
         assert!(chart.contains("<title>Day 3: 85%</title>"));
+    }
+
+    #[test]
+    fn rates_are_scaled_from_zero_to_a_round_number() {
+        let chart = rate_line(
+            "Speed",
+            &points(&[Some(0.8), None, Some(1.3)]),
+            "digits per second",
+        )
+        .0;
+        // A scale from 0 to 2, with a grid line at 1.
+        assert!(chart.contains(">2</text>") && chart.contains(">1</text>"));
+        assert!(chart.contains("<title>Day 2: 1.30 digits per second</title>"));
+        assert_eq!(chart.matches("<circle").count(), 2);
     }
 
     #[test]
