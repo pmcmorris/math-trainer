@@ -1,3 +1,4 @@
+mod advice;
 mod db;
 mod simulate;
 
@@ -90,12 +91,16 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
     let students = db::students(&db).await?;
     let guest = Student::guest();
     let stats = match &student {
-        Some(student) if student.id != db::GUEST_ID => Some(Periods {
-            today: db::student_stats(&db, &student.id, db::start_of_day(&db, 0).await?).await?,
-            week: db::student_stats(&db, &student.id, db::start_of_day(&db, 6).await?).await?,
-            recent: db::student_stats(&db, &student.id, db::start_of_day(&db, 59).await?).await?,
-            days_since_last: db::days_since_practice(&db, &student.id).await?,
-        }),
+        Some(student) if student.id != db::GUEST_ID => {
+            let recent_start = db::start_of_day(&db, 59).await?;
+            Some(Periods {
+                today: db::student_stats(&db, &student.id, db::start_of_day(&db, 0).await?).await?,
+                week: db::student_stats(&db, &student.id, db::start_of_day(&db, 6).await?).await?,
+                recent: db::student_stats(&db, &student.id, recent_start).await?,
+                days_since_last: db::days_since_practice(&db, &student.id).await?,
+                advice: advice::advise(db::fact_totals(&db, &student.id, recent_start).await?),
+            })
+        }
         _ => None,
     };
     Ok(page(
@@ -146,6 +151,65 @@ struct Periods {
     recent: db::Stats,
     /// Whole days since the student last practiced, over all time; 0 is today.
     days_since_last: Option<i64>,
+    /// What to practice next, from the facts answered in the last 60 days.
+    advice: advice::Advice,
+}
+
+/// What a student should practice next: the lessons for their weakest facts, then their
+/// slowest facts and the facts they get wrong most often.
+fn advice_view(advice: &advice::Advice) -> Markup {
+    html! {
+        section."practice-next" {
+            h2 { "Practice Next" }
+            @if advice.slowest.is_empty() {
+                p."note" { "Answer each fact a few times to see which ones need practice." }
+            } @else {
+                ul."choices" {
+                    @for (lesson, facts) in &advice.lessons {
+                        li {
+                            // Relative to the welcome page, at the service root.
+                            a."button" href={ "lessons/" (lesson.slug) } {
+                                span."lesson-name" { (lesson.name) }
+                                span."lesson-facts" { (facts.join(", ")) }
+                            }
+                        }
+                    }
+                }
+                div."fact-lists" {
+                    div {
+                        h3 { "Slowest" }
+                        ol {
+                            @for fact in &advice.slowest {
+                                li {
+                                    span."fact" { (fact.label()) }
+                                    span."fact-value" {
+                                        (format!("{:.1} s", fact.totals.mean_ms / 1000.0))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div {
+                        h3 { "Most mistakes" }
+                        @if advice.most_missed.is_empty() {
+                            p."note" { "No mistakes. Well done!" }
+                        } @else {
+                            ol {
+                                @for fact in &advice.most_missed {
+                                    li {
+                                        span."fact" { (fact.label()) }
+                                        span."fact-value" {
+                                            (fact.totals.mistakes) " of " (fact.totals.answers)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A student's practice statistics for today, the last 7 days or the last 60 days, with buttons
@@ -189,6 +253,7 @@ fn stats_view(periods: &Periods) -> Markup {
         ),
     ];
     html! {
+        (advice_view(&periods.advice))
         // The chosen period is a local signal: choosing one needs no request.
         div."stats" data-signals=r#"{"_period": "today"}"# {
             div."period-picker" role="group" aria-label="Period" {

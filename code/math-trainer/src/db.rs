@@ -388,6 +388,54 @@ pub async fn days_since_practice(db: &SqlitePool, student_id: &str) -> sqlx::Res
     .await
 }
 
+/// Totals for one fact, such as 7 × 8, over a student's answers to it.
+#[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
+pub struct FactTotals {
+    /// The op's ASCII value: `+`, `-`, `*` or `/`.
+    pub op: String,
+    /// The smaller number first for addition and multiplication, where 8 × 7 is the same
+    /// fact as 7 × 8; otherwise as asked.
+    pub x: i64,
+    pub y: i64,
+    /// Times the fact was answered.
+    pub answers: i64,
+    /// Answers with a wrong key.
+    pub mistakes: i64,
+    /// Mean milliseconds to answer.
+    pub mean_ms: f64,
+    /// Mean milliseconds to answer for each digit of the answer, which compares facts with
+    /// answers of different lengths.
+    pub mean_ms_per_digit: f64,
+}
+
+/// A student's totals for each fact they answered in the sessions started at or after
+/// `since`, in Unix milliseconds.
+pub async fn fact_totals(
+    db: &SqlitePool,
+    student_id: &str,
+    since: i64,
+) -> sqlx::Result<Vec<FactTotals>> {
+    sqlx::query_as(
+        "SELECT a.op, \
+             CASE WHEN a.op IN ('+', '*') THEN MIN(a.x, a.y) ELSE a.x END AS x, \
+             CASE WHEN a.op IN ('+', '*') THEN MAX(a.x, a.y) ELSE a.y END AS y, \
+             COUNT(*) AS answers, \
+             SUM(a.mistake) AS mistakes, \
+             AVG(a.elapsed_ms) AS mean_ms, \
+             AVG(a.elapsed_ms / length(CAST(a.answer AS TEXT))) AS mean_ms_per_digit \
+         FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
+         WHERE s.student_id = ? AND s.started_at >= ? \
+         GROUP BY a.op, \
+             CASE WHEN a.op IN ('+', '*') THEN MIN(a.x, a.y) ELSE a.x END, \
+             CASE WHEN a.op IN ('+', '*') THEN MAX(a.x, a.y) ELSE a.y END \
+         ORDER BY 1, 2, 3",
+    )
+    .bind(student_id)
+    .bind(since)
+    .fetch_all(db)
+    .await
+}
+
 /// The current time in Unix milliseconds, as times are stored.
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -417,6 +465,61 @@ mod tests {
             .map(|student| student.name)
             .collect();
         assert_eq!(names, ["Erin", "Orion"]);
+    }
+
+    #[tokio::test]
+    async fn facts_are_totaled_with_swapped_facts_together() {
+        let db = open_in_memory().await.unwrap();
+        add_student(&db, "erin", "Erin").await.unwrap();
+        let session = start_session(&db, "erin", "mul-times-7", now_ms())
+            .await
+            .unwrap();
+        // 7 × 8 and 8 × 7 are one fact; 6 × 7 is another.
+        for (number, x, y, elapsed_ms, mistake) in [
+            (1, 7, 8, 2000.0, false),
+            (2, 8, 7, 4000.0, true),
+            (3, 6, 7, 1000.0, false),
+        ] {
+            record_answer(
+                &db,
+                &answered(asked(session, number, x, y), elapsed_ms, mistake),
+                now_ms(),
+            )
+            .await
+            .unwrap();
+        }
+        let facts = fact_totals(&db, "erin", 0).await.unwrap();
+        assert_eq!(
+            facts,
+            [
+                FactTotals {
+                    op: "*".to_string(),
+                    x: 6,
+                    y: 7,
+                    answers: 1,
+                    mistakes: 0,
+                    mean_ms: 1000.0,
+                    mean_ms_per_digit: 500.0,
+                },
+                FactTotals {
+                    op: "*".to_string(),
+                    x: 7,
+                    y: 8,
+                    answers: 2,
+                    mistakes: 1,
+                    mean_ms: 3000.0,
+                    mean_ms_per_digit: 1500.0,
+                },
+            ]
+        );
+        // Other students' answers, and answers before `since`, are left out.
+        assert!(fact_totals(&db, "orion", 0).await.unwrap().is_empty());
+        assert!(
+            fact_totals(&db, "erin", now_ms() + DAY)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

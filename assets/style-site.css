@@ -93,6 +93,38 @@ main {
 .choices .button { display: block; width: 100%; }
 .guest { margin-top: 2rem; }
 .note { color: var(--text-muted); }
+/* What a student should practice next, on the welcome page: lesson buttons, each with
+   the weak facts it practices, then the slowest and most missed facts side by side. */
+.practice-next { margin-top: 2.5rem; }
+.practice-next h2 { font-size: 1.25rem; font-weight: 600; }
+.practice-next .button { display: flex; flex-direction: column; gap: 0.2rem; }
+.lesson-facts { color: var(--text-muted); font-size: 0.85rem; }
+.fact-lists {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 1rem;
+    width: min(28rem, 100%);
+    margin: 1.5rem auto 0;
+    text-align: left;
+}
+.fact-lists h3 {
+    margin: 0 0 0.5rem;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    font-weight: 500;
+}
+.fact-lists ol { margin: 0; padding: 0; list-style: none; }
+.fact-lists li {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0.35rem 0;
+    border-bottom: 1px solid var(--border);
+    font-variant-numeric: tabular-nums;
+}
+.fact-lists .fact-value { color: var(--text-muted); }
+.fact-lists .note { margin: 0; }
 /* A student's practice statistics on the welcome page. */
 .stats { margin-top: 2.5rem; }
 .stats .wide { margin-top: 1rem; }
