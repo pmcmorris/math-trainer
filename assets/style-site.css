@@ -95,8 +95,11 @@ main {
 .note { color: var(--text-muted); }
 /* The facts a student most needs to practice, on the welcome page: the slowest and most
    missed facts side by side. */
-.weak-facts { margin-top: 2.5rem; }
-.weak-facts h2 { font-size: 1.25rem; font-weight: 600; }
+.weak-facts { margin-top: 2rem; }
+/* Headings within a period of statistics. */
+.weak-facts h2,
+.period-heading { font-size: 1.25rem; font-weight: 600; }
+.period-heading { margin-top: 2rem; }
 /* The lessons for a student's weakest facts, on the lessons page: each button names the
    lesson, with the weak facts it practices below. */
 .practice-next .button { display: flex; flex-direction: column; gap: 0.2rem; }

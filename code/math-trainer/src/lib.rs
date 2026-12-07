@@ -91,16 +91,12 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
     let students = db::students(&db).await?;
     let guest = Student::guest();
     let stats = match &student {
-        Some(student) if student.id != db::GUEST_ID => {
-            let recent_start = db::start_of_day(&db, 59).await?;
-            Some(Periods {
-                today: db::student_stats(&db, &student.id, db::start_of_day(&db, 0).await?).await?,
-                week: db::student_stats(&db, &student.id, db::start_of_day(&db, 6).await?).await?,
-                recent: db::student_stats(&db, &student.id, recent_start).await?,
-                days_since_last: db::days_since_practice(&db, &student.id).await?,
-                advice: student_advice(&db, &student.id).await?,
-            })
-        }
+        Some(student) if student.id != db::GUEST_ID => Some(Periods {
+            today: Period::of(&db, &student.id, 0).await?,
+            week: Period::of(&db, &student.id, 6).await?,
+            recent: Period::of(&db, &student.id, 59).await?,
+            days_since_last: db::days_since_practice(&db, &student.id).await?,
+        }),
         _ => None,
     };
     Ok(page(
@@ -144,21 +140,42 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
 
 /// A student's practice statistics over the periods shown on the welcome page.
 struct Periods {
-    today: db::Stats,
+    today: Period,
     /// Today and the 6 days before it.
-    week: db::Stats,
+    week: Period,
     /// Today and the 59 days before it.
-    recent: db::Stats,
+    recent: Period,
     /// Whole days since the student last practiced, over all time; 0 is today.
     days_since_last: Option<i64>,
-    /// What to practice next, from the facts answered in the last 60 days.
+}
+
+/// A student's practice statistics over one period, and the facts they most need to
+/// practice from it.
+struct Period {
+    stats: db::Stats,
     advice: advice::Advice,
 }
 
+impl Period {
+    /// The period of today and the `days_before` days before it.
+    async fn of(db: &SqlitePool, student_id: &str, days_before: u32) -> sqlx::Result<Self> {
+        let since = db::start_of_day(db, days_before).await?;
+        Ok(Period {
+            stats: db::student_stats(db, student_id, since).await?,
+            advice: advice::advise(db::fact_totals(db, student_id, since).await?),
+        })
+    }
+}
+
+/// Days of practice, today included, that the lessons recommended on the lessons page
+/// are chosen from: recent enough to reflect what the student needs now, long enough to
+/// cover several lessons.
+const ADVICE_DAYS: u32 = 14;
+
 /// What a registered student should practice next, from the facts they answered in the
-/// last 60 days, the longest period of statistics shown.
+/// last [`ADVICE_DAYS`] days.
 async fn student_advice(db: &SqlitePool, student_id: &str) -> sqlx::Result<advice::Advice> {
-    let since = db::start_of_day(db, 59).await?;
+    let since = db::start_of_day(db, ADVICE_DAYS - 1).await?;
     Ok(advice::advise(
         db::fact_totals(db, student_id, since).await?,
     ))
@@ -169,7 +186,7 @@ async fn student_advice(db: &SqlitePool, student_id: &str) -> sqlx::Result<advic
 fn weak_facts_view(advice: &advice::Advice) -> Markup {
     html! {
         section."weak-facts" {
-            h2 { "Facts to Practice" }
+            h2 { "Challenging Facts" }
             @if advice.slowest.is_empty() {
                 p."note" { "Answer each fact a few times to see which ones need practice." }
             } @else {
@@ -221,6 +238,7 @@ fn stats_view(periods: &Periods) -> Markup {
         };
     };
     let today = &periods.today;
+    let (week, recent) = (&periods.week, &periods.recent);
     let last_practiced = format!("Last practiced {}.", days_ago(days_since_last));
     let not_today = format!("No practice yet today. {last_practiced}");
     let not_week = format!("No practice in the last 7 days. {last_practiced}");
@@ -232,26 +250,25 @@ fn stats_view(periods: &Periods) -> Markup {
             "today",
             "Today",
             today,
-            ("Lessons", today.sessions),
+            ("Lessons", today.stats.sessions),
             not_today.as_str(),
         ),
         (
             "week",
             "Last 7 Days",
-            &periods.week,
-            ("Days practiced", periods.week.days),
+            week,
+            ("Days practiced", week.stats.days),
             not_week.as_str(),
         ),
         (
             "recent",
             "Last 60 Days",
-            &periods.recent,
-            ("Days practiced", periods.recent.days),
+            recent,
+            ("Days practiced", recent.stats.days),
             not_recent.as_str(),
         ),
     ];
     html! {
-        (weak_facts_view(&periods.advice))
         // The chosen period is a local signal: choosing one needs no request.
         div."stats" data-signals=r#"{"_period": "today"}"# {
             div."period-picker" role="group" aria-label="Period" {
@@ -279,9 +296,10 @@ fn stats_view(periods: &Periods) -> Markup {
 }
 
 /// One period of a student's practice statistics: totals in tiles, with `count` as the
-/// last tile, then a row for each lesson practiced. A period without practice shows
-/// `empty` instead.
-fn period_view(stats: &db::Stats, count: (&str, i64), empty: &str) -> Markup {
+/// last tile, then the facts to practice, then a row for each lesson practiced. A period
+/// without practice shows `empty` instead.
+fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
+    let stats = &period.stats;
     let totals = &stats.totals;
     // Lessons in the order they are listed, then any no longer offered.
     let mut lessons: Vec<(&str, &db::AnswerTotals)> = stats
@@ -312,6 +330,8 @@ fn period_view(stats: &db::Stats, count: (&str, i64), empty: &str) -> Markup {
                 div { dt { "Practice time" } dd { (practice_time(stats.practice_ms)) } }
                 div { dt { (count.0) } dd { (count.1) } }
             }
+            (weak_facts_view(&period.advice))
+            h2."period-heading" { "Lessons Logged" }
             div."wide" {
                 table."lesson-stats" {
                     thead {
