@@ -23,7 +23,7 @@ use sqlx::SqlitePool;
 
 use db::Student;
 pub use db::{add_student, open as open_database};
-pub use simulate::{Practice, Simulated, simulate_lesson};
+pub use simulate::{HardFact, Practice, Simulated, simulate_lesson};
 
 /// Name of the cookie that identifies the current student.
 const STUDENT_COOKIE: &str = "student-id";

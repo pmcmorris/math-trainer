@@ -401,10 +401,11 @@ pub struct FactTotals {
     pub answers: i64,
     /// Answers with a wrong key.
     pub mistakes: i64,
-    /// Mean milliseconds to answer.
+    /// Mean milliseconds to answer, counting each answer as at most the practice time it
+    /// can credit, so a student who looks away does not mark a fact as slow.
     pub mean_ms: f64,
-    /// Mean milliseconds to answer for each digit of the answer, which compares facts with
-    /// answers of different lengths.
+    /// Mean milliseconds to answer for each digit of the answer, capped as `mean_ms` is,
+    /// which compares facts with answers of different lengths.
     pub mean_ms_per_digit: f64,
 }
 
@@ -421,10 +422,10 @@ pub async fn fact_totals(
              CASE WHEN a.op IN ('+', '*') THEN MAX(a.x, a.y) ELSE a.y END AS y, \
              COUNT(*) AS answers, \
              SUM(a.mistake) AS mistakes, \
-             AVG(a.elapsed_ms) AS mean_ms, \
-             AVG(a.elapsed_ms / length(CAST(a.answer AS TEXT))) AS mean_ms_per_digit \
+             AVG(MIN(a.elapsed_ms, ?3 * length(CAST(a.answer AS TEXT)))) AS mean_ms, \
+             AVG(MIN(a.elapsed_ms / length(CAST(a.answer AS TEXT)), ?3)) AS mean_ms_per_digit \
          FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
-         WHERE s.student_id = ? AND s.started_at >= ? \
+         WHERE s.student_id = ?1 AND s.started_at >= ?2 \
          GROUP BY a.op, \
              CASE WHEN a.op IN ('+', '*') THEN MIN(a.x, a.y) ELSE a.x END, \
              CASE WHEN a.op IN ('+', '*') THEN MAX(a.x, a.y) ELSE a.y END \
@@ -432,6 +433,7 @@ pub async fn fact_totals(
     )
     .bind(student_id)
     .bind(since)
+    .bind(crate::MAX_PRACTICE_PER_DIGIT_MS)
     .fetch_all(db)
     .await
 }
@@ -474,11 +476,12 @@ mod tests {
         let session = start_session(&db, "erin", "mul-times-7", now_ms())
             .await
             .unwrap();
-        // 7 × 8 and 8 × 7 are one fact; 6 × 7 is another.
+        // 7 × 8 and 8 × 7 are one fact; 6 × 7 is another, with a long pause that counts
+        // as only 5 seconds for each of its 2 digits.
         for (number, x, y, elapsed_ms, mistake) in [
             (1, 7, 8, 2000.0, false),
             (2, 8, 7, 4000.0, true),
-            (3, 6, 7, 1000.0, false),
+            (3, 6, 7, 30000.0, false),
         ] {
             record_answer(
                 &db,
@@ -498,8 +501,8 @@ mod tests {
                     y: 7,
                     answers: 1,
                     mistakes: 0,
-                    mean_ms: 1000.0,
-                    mean_ms_per_digit: 500.0,
+                    mean_ms: 10000.0,
+                    mean_ms_per_digit: 5000.0,
                 },
                 FactTotals {
                     op: "*".to_string(),

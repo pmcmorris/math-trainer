@@ -6,13 +6,21 @@ use anyhow::{Context, bail};
 use sqlx::SqlitePool;
 
 use crate::{
-    ALL_LESSONS, LESSON_PRACTICE_MS, Lesson, Question, SHOW_ANSWER_FOR, db, find_lesson,
+    ALL_LESSONS, LESSON_PRACTICE_MS, Lesson, Op, Question, SHOW_ANSWER_FOR, db, find_lesson,
     points_for, practice_for, typing_order,
 };
 
 /// The chance that the simulated student pauses on a question, to try out the limit on
 /// the practice time a question credits.
 const PAUSE_CHANCE: f64 = 0.05;
+
+/// How many times longer a slow fact takes to answer than other facts.
+const SLOW_FACT_FACTOR: f64 = 2.5;
+
+/// How many times more likely a wrong key is on a missed fact than on other facts, up to
+/// [`MAX_MISSED_FACT_RATE`].
+const MISSED_FACT_FACTOR: f64 = 4.0;
+const MAX_MISSED_FACT_RATE: f64 = 0.9;
 
 /// Milliseconds in a minute and in a day.
 const MINUTE_MS: i64 = 60 * 1000;
@@ -32,6 +40,55 @@ pub struct Practice {
     /// Typical seconds to type each digit of an answer. Each question takes between half
     /// and one and a half times as long.
     pub seconds_per_digit: f64,
+    /// Facts the student is slow at: they take [`SLOW_FACT_FACTOR`] times as long.
+    pub slow_facts: Vec<HardFact>,
+    /// Facts the student often gets wrong: a wrong key is [`MISSED_FACT_FACTOR`] times as
+    /// likely.
+    pub missed_facts: Vec<HardFact>,
+}
+
+/// A fact a simulated student finds hard, such as `7x8` or `56/7`. For addition and
+/// multiplication it is hard either way round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HardFact {
+    op: Op,
+    x: u8,
+    y: u8,
+}
+
+impl HardFact {
+    /// Whether a question asks this fact.
+    fn is_asked_by(self, question: Question) -> bool {
+        let swaps = matches!(self.op, Op::Add | Op::Multiply);
+        question.op == self.op
+            && ((question.x, question.y) == (self.x, self.y)
+                || (swaps && (question.y, question.x) == (self.x, self.y)))
+    }
+}
+
+impl std::str::FromStr for HardFact {
+    type Err = String;
+
+    /// Reads a fact written as `x op y`, such as `7x8`, `7*8`, `3+4`, `9-4` or `56/7`.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let invalid = || format!("`{text}` is not a fact such as 7x8, 3+4, 9-4 or 56/7");
+        let (at, symbol) = text
+            .char_indices()
+            .find(|(_, c)| matches!(c, '+' | '-' | '*' | 'x' | '×' | '/' | '÷'))
+            .ok_or_else(invalid)?;
+        let op = match symbol {
+            '+' => Op::Add,
+            '-' => Op::Subtract,
+            '*' | 'x' | '×' => Op::Multiply,
+            _ => Op::Divide,
+        };
+        let number = |part: &str| part.trim().parse::<u8>().map_err(|_| invalid());
+        Ok(HardFact {
+            op,
+            x: number(&text[..at])?,
+            y: number(&text[at + symbol.len_utf8()..])?,
+        })
+    }
 }
 
 /// What a simulated lesson recorded.
@@ -186,12 +243,21 @@ fn plan_lesson(lesson: &Lesson, practice: &Practice) -> Vec<Planned> {
         let expected = typing_order(question.op, answer);
         let digits = expected.len();
 
+        let is_among = |facts: &[HardFact]| facts.iter().any(|fact| fact.is_asked_by(question));
         let mut elapsed_ms =
             digits as f64 * practice.seconds_per_digit * 1000.0 * rand::random_range(0.5..1.5);
+        if is_among(&practice.slow_facts) {
+            elapsed_ms *= SLOW_FACT_FACTOR;
+        }
         if rand::random_bool(PAUSE_CHANCE) {
             elapsed_ms += rand::random_range(10_000.0..60_000.0);
         }
-        let mistake = rand::random_bool(practice.mistake_rate);
+        let mistake_rate = if is_among(&practice.missed_facts) {
+            (practice.mistake_rate * MISSED_FACT_FACTOR).min(MAX_MISSED_FACT_RATE)
+        } else {
+            practice.mistake_rate
+        };
+        let mistake = rand::random_bool(mistake_rate);
         if mistake {
             // A wrong key in place of one of the digits, partway through answering.
             let place = rand::random_range(0..digits);
@@ -245,7 +311,70 @@ mod tests {
             minutes_ago: 0,
             mistake_rate,
             seconds_per_digit: 1.0,
+            slow_facts: Vec::new(),
+            missed_facts: Vec::new(),
         }
+    }
+
+    #[test]
+    fn hard_facts_are_read_and_match_either_way_round() {
+        let fact = |text: &str| text.parse::<HardFact>().unwrap();
+        let question = |op, x, y| Question { op, x, y };
+        assert!(fact("7x8").is_asked_by(question(Op::Multiply, 8, 7)));
+        assert!(fact("7 × 8").is_asked_by(question(Op::Multiply, 7, 8)));
+        assert!(fact("3+4").is_asked_by(question(Op::Add, 4, 3)));
+        assert!(fact("56/7").is_asked_by(question(Op::Divide, 56, 7)));
+        assert!(!fact("56/7").is_asked_by(question(Op::Divide, 56, 8)));
+        assert!(!fact("9-4").is_asked_by(question(Op::Subtract, 4, 9)));
+        assert!(!fact("7x8").is_asked_by(question(Op::Add, 7, 8)));
+        assert!("7x".parse::<HardFact>().is_err());
+        assert!("78".parse::<HardFact>().is_err());
+        assert!("300x2".parse::<HardFact>().is_err());
+    }
+
+    #[test]
+    fn hard_facts_are_slower_and_missed_more() {
+        let lesson = find_lesson("mul-times-7").unwrap();
+        let practice = Practice {
+            questions: Some(3000),
+            slow_facts: vec!["7x8".parse().unwrap()],
+            missed_facts: vec!["6x7".parse().unwrap()],
+            ..practice(0, 0, 0.1)
+        };
+        // Each answer's time, and 1 for a mistake or 0, for each kind of fact.
+        let (mut slow, mut missed, mut other) = (Vec::new(), Vec::new(), Vec::new());
+        for planned in plan_lesson(lesson, &practice) {
+            if let Planned::Answer {
+                question,
+                elapsed_ms,
+                mistake,
+                ..
+            } = planned
+            {
+                let answer = (elapsed_ms, f64::from(u8::from(mistake)));
+                match (question.x.min(question.y), question.x.max(question.y)) {
+                    (7, 8) => slow.push(answer),
+                    (6, 7) => missed.push(answer),
+                    _ => other.push(answer),
+                }
+            }
+        }
+        let time = |answers: &[(f64, f64)]| {
+            answers.iter().map(|answer| answer.0).sum::<f64>() / answers.len() as f64
+        };
+        let mistakes = |answers: &[(f64, f64)]| {
+            answers.iter().map(|answer| answer.1).sum::<f64>() / answers.len() as f64
+        };
+        // Pauses make times vary, so the margins are wide.
+        assert!(
+            time(&slow) > 1.6 * time(&other),
+            "{} {}",
+            time(&slow),
+            time(&other)
+        );
+        assert!(time(&missed) < 1.4 * time(&other));
+        assert!(mistakes(&missed) > 2.5 * mistakes(&other));
+        assert!(mistakes(&slow) < 2.0 * mistakes(&other));
     }
 
     #[tokio::test]

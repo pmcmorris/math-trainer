@@ -2,7 +2,8 @@
 # Populates the local development database with a month of simulated practice for the
 # test student patrick, to try out statistics. Patrick practices on 4 to 6 days of each
 # week, 2 to 5 lessons a day, and makes fewer mistakes and answers faster as the month
-# goes on.
+# goes on. A few facts stay hard for him all month, mostly in the times 7 table, so the
+# welcome page has weak facts and lessons to recommend.
 #
 # Run it on a fresh database, such as right after scripts/db-reset.sh: running it again
 # adds another month on top. It is safe to run while the server is running.
@@ -18,6 +19,12 @@ first_mistake_rate=0.30
 last_mistake_rate=0.08
 first_seconds_per_digit=2.0
 last_seconds_per_digit=0.9
+
+# Facts Patrick is slow at, and facts he often gets wrong.
+hard_facts=(
+    --slow-fact 7x8 --slow-fact 8x9 --slow-fact 63/9
+    --missed-fact 6x7 --missed-fact 7x9 --missed-fact 48/6
+)
 
 cargo build --quiet --bin math-trainer
 
@@ -57,6 +64,7 @@ for day in "${practice_days[@]}"; do
             --days-ago "$day" \
             --minutes-ago $((last_minutes_ago + (lessons - lesson) * minutes_between)) \
             --mistake-rate "$mistake_rate" \
-            --seconds-per-digit "$seconds_per_digit"
+            --seconds-per-digit "$seconds_per_digit" \
+            "${hard_facts[@]}"
     done
 done

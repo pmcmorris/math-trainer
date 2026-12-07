@@ -1,10 +1,17 @@
 //! Advice on what a student should practice next, from how they do on each fact: the
 //! slowest facts, the facts with the most mistakes, and the lessons that practice them.
+//!
+//! A fact answered only a few times says little, so each fact is judged as if it also had
+//! [`PRIOR_ANSWERS`] answers as good as the student's average: a fact missed 2 times out
+//! of 3 ranks below one missed 15 times out of 29.
 
 use crate::{ALL_LESSONS, Lesson, Op, db};
 
-/// Answers a fact needs before it is judged, so one slow or wrong answer does not mark it.
+/// Answers a fact needs before it is listed.
 const MIN_ANSWERS: i64 = 3;
+
+/// Typical answers each fact is judged as also having, at the student's average.
+const PRIOR_ANSWERS: f64 = 5.0;
 
 /// Facts in each list.
 const LIST_LENGTH: usize = 5;
@@ -12,17 +19,25 @@ const LIST_LENGTH: usize = 5;
 /// Lessons recommended at most.
 const LESSONS: usize = 3;
 
-/// A fact, such as 7 × 8, with the student's totals for it.
+/// A fact, such as 7 × 8, with the student's totals for it and how it compares with
+/// their average.
 pub struct Fact {
     pub op: Op,
     pub x: u8,
     pub y: u8,
     pub totals: db::FactTotals,
+    /// The fact's time for each digit as a multiple of the student's average, judged with
+    /// [`PRIOR_ANSWERS`].
+    slowness: f64,
+    /// The fact's mistake rate as a multiple of the student's average, judged with
+    /// [`PRIOR_ANSWERS`]; 1 when they make no mistakes at all.
+    missing: f64,
 }
 
 impl Fact {
-    /// Reads a fact's totals, if they name a valid fact.
-    fn new(totals: db::FactTotals) -> Option<Self> {
+    /// Reads a fact's totals, if they name a valid fact, and compares it with the
+    /// student's average.
+    fn new(totals: db::FactTotals, average: &Average) -> Option<Self> {
         let op = match totals.op.as_str() {
             "+" => Op::Add,
             "-" => Op::Subtract,
@@ -30,11 +45,23 @@ impl Fact {
             "/" => Op::Divide,
             _ => return None,
         };
+        let answers = totals.answers as f64;
+        let judged = |total: f64, average: f64| {
+            (total + PRIOR_ANSWERS * average) / (answers + PRIOR_ANSWERS) / average
+        };
+        let slowness = judged(totals.mean_ms_per_digit * answers, average.ms_per_digit);
+        let missing = if average.mistake_rate > 0.0 {
+            judged(totals.mistakes as f64, average.mistake_rate)
+        } else {
+            1.0
+        };
         Some(Fact {
             op,
             x: u8::try_from(totals.x).ok()?,
             y: u8::try_from(totals.y).ok()?,
             totals,
+            slowness,
+            missing,
         })
     }
 
@@ -43,13 +70,35 @@ impl Fact {
         format!("{} {} {}", self.x, self.op.symbol(), self.y)
     }
 
-    /// The share of answers with a wrong key.
-    fn mistake_rate(&self) -> f64 {
-        self.totals.mistakes as f64 / self.totals.answers as f64
+    /// How much worse than average the fact is, slower and missed more, for choosing
+    /// lessons: 0 for a fact at or better than average.
+    fn weakness(&self) -> f64 {
+        (self.slowness - 1.0).max(0.0) + (self.missing - 1.0).max(0.0)
     }
 
     fn is(&self, other: &Fact) -> bool {
         (self.op, self.x, self.y) == (other.op, other.x, other.y)
+    }
+}
+
+/// A student's average over all their answers.
+struct Average {
+    mistake_rate: f64,
+    ms_per_digit: f64,
+}
+
+impl Average {
+    fn of(facts: &[db::FactTotals]) -> Self {
+        let answers: i64 = facts.iter().map(|fact| fact.answers).sum();
+        let answers = answers.max(1) as f64;
+        Average {
+            mistake_rate: facts.iter().map(|fact| fact.mistakes).sum::<i64>() as f64 / answers,
+            ms_per_digit: facts
+                .iter()
+                .map(|fact| fact.mean_ms_per_digit * fact.answers as f64)
+                .sum::<f64>()
+                / answers,
+        }
     }
 }
 
@@ -60,58 +109,37 @@ pub struct Advice {
     /// The facts answered wrongly most often, most often first. Facts never answered
     /// wrongly are left out.
     pub most_missed: Vec<Fact>,
-    /// The lessons that practice the facts in either list, with those facts, the lesson
-    /// with the most of them first.
+    /// The lessons that best practice the facts in either list, with the facts each one
+    /// practices, weakest first.
     pub lessons: Vec<(&'static Lesson, Vec<String>)>,
 }
 
 /// Advises a student from their totals for each fact.
 pub fn advise(facts: Vec<db::FactTotals>) -> Advice {
+    let average = Average::of(&facts);
     let judged = || {
         facts
             .iter()
             .filter(|totals| totals.answers >= MIN_ANSWERS)
             .cloned()
-            .filter_map(Fact::new)
+            .filter_map(|totals| Fact::new(totals, &average))
     };
     let mut slowest: Vec<Fact> = judged().collect();
-    slowest.sort_by(|a, b| {
-        b.totals
-            .mean_ms_per_digit
-            .total_cmp(&a.totals.mean_ms_per_digit)
-    });
+    slowest.sort_by(|a, b| b.slowness.total_cmp(&a.slowness));
     slowest.truncate(LIST_LENGTH);
     let mut most_missed: Vec<Fact> = judged().filter(|fact| fact.totals.mistakes > 0).collect();
-    most_missed.sort_by(|a, b| {
-        b.mistake_rate()
-            .total_cmp(&a.mistake_rate())
-            .then(b.totals.mistakes.cmp(&a.totals.mistakes))
-    });
+    most_missed.sort_by(|a, b| b.missing.total_cmp(&a.missing));
     most_missed.truncate(LIST_LENGTH);
 
-    // Each fact in either list counts once, toward the most specific lesson that asks it.
-    let mut lessons: Vec<(&'static Lesson, Vec<String>)> = Vec::new();
-    let mut counted: Vec<&Fact> = Vec::new();
+    // The weak facts in either list, each once, weakest first.
+    let mut weak: Vec<&Fact> = Vec::new();
     for fact in most_missed.iter().chain(&slowest) {
-        if counted.iter().any(|other| other.is(fact)) {
-            continue;
-        }
-        counted.push(fact);
-        let Some(lesson) = lesson_for(fact.op, fact.x, fact.y) else {
-            continue;
-        };
-        match lessons
-            .iter_mut()
-            .find(|(other, _)| other.slug == lesson.slug)
-        {
-            Some((_, labels)) => labels.push(fact.label()),
-            None => lessons.push((lesson, vec![fact.label()])),
+        if fact.weakness() > 0.0 && !weak.iter().any(|other| other.is(fact)) {
+            weak.push(fact);
         }
     }
-    // The lessons with the most facts first; a stable sort keeps lessons with as many
-    // in the order their facts were found, mistakes before slowness.
-    lessons.sort_by_key(|(_, labels)| std::cmp::Reverse(labels.len()));
-    lessons.truncate(LESSONS);
+    weak.sort_by(|a, b| b.weakness().total_cmp(&a.weakness()));
+    let lessons = choose_lessons(&weak);
     Advice {
         slowest,
         most_missed,
@@ -119,17 +147,62 @@ pub fn advise(facts: Vec<db::FactTotals>) -> Advice {
     }
 }
 
-/// The most specific lesson that asks a fact, either way round for ops where that gives
-/// the same answer: the lesson with the fewest questions, such as times 7 rather than
-/// random multiplication.
-fn lesson_for(op: Op, x: u8, y: u8) -> Option<&'static Lesson> {
+/// Chooses up to [`LESSONS`] lessons for weak facts, weakest first, with the facts each
+/// one practices. Each fact can be practiced by any of the most specific lessons that ask
+/// it; each lesson chosen is the one that practices the most weakness among the facts not
+/// yet practiced by an earlier one.
+fn choose_lessons(weak: &[&Fact]) -> Vec<(&'static Lesson, Vec<String>)> {
+    let candidates: Vec<Vec<&'static Lesson>> = weak
+        .iter()
+        .map(|fact| most_specific_lessons(fact.op, fact.x, fact.y))
+        .collect();
+    let mut practiced = vec![false; weak.len()];
+    let mut chosen = Vec::new();
+    while chosen.len() < LESSONS {
+        // The first lesson listed wins a tie, so the choice does not depend on chance.
+        let mut best: Option<(&'static Lesson, Vec<usize>, f64)> = None;
+        for lesson in ALL_LESSONS {
+            let facts = facts_for(lesson, &candidates, &practiced);
+            let weakness: f64 = facts.iter().map(|&i| weak[i].weakness()).sum();
+            if weakness > best.as_ref().map_or(0.0, |(.., most)| *most) {
+                best = Some((lesson, facts, weakness));
+            }
+        }
+        let Some((lesson, facts, _)) = best else {
+            break;
+        };
+        for &i in &facts {
+            practiced[i] = true;
+        }
+        chosen.push((lesson, facts.iter().map(|&i| weak[i].label()).collect()));
+    }
+    chosen
+}
+
+/// The indexes of the weak facts a lesson practices that no lesson chosen so far does,
+/// given each fact's `candidates` and whether it is `practiced` already.
+fn facts_for(lesson: &Lesson, candidates: &[Vec<&Lesson>], practiced: &[bool]) -> Vec<usize> {
+    (0..candidates.len())
+        .filter(|&i| !practiced[i] && candidates[i].iter().any(|other| other.slug == lesson.slug))
+        .collect()
+}
+
+/// The most specific lessons that ask a fact, either way round for ops where that gives
+/// the same answer: those with the fewest questions, such as times 7 and times 8 for
+/// 7 × 8, rather than random multiplication.
+fn most_specific_lessons(op: Op, x: u8, y: u8) -> Vec<&'static Lesson> {
     let swaps = matches!(op, Op::Add | Op::Multiply);
-    ALL_LESSONS
+    let asking: Vec<&'static Lesson> = ALL_LESSONS
         .iter()
         .filter(|lesson| {
             lesson.answer(op, x, y).is_some() || (swaps && lesson.answer(op, y, x).is_some())
         })
-        .min_by_key(|lesson| question_count(lesson))
+        .collect();
+    let fewest = asking.iter().map(|lesson| question_count(lesson)).min();
+    asking
+        .into_iter()
+        .filter(|lesson| Some(question_count(lesson)) == fewest)
+        .collect()
 }
 
 /// How many different questions a lesson asks.
@@ -174,17 +247,29 @@ mod tests {
         facts.iter().map(Fact::label).collect()
     }
 
+    fn lessons(advice: &Advice) -> Vec<(&str, Vec<String>)> {
+        advice
+            .lessons
+            .iter()
+            .map(|(lesson, facts)| (lesson.slug, facts.clone()))
+            .collect()
+    }
+
+    fn slugs(lessons: Vec<&Lesson>) -> Vec<&str> {
+        lessons.iter().map(|lesson| lesson.slug).collect()
+    }
+
     #[test]
-    fn facts_are_found_in_their_most_specific_lesson() {
-        let slug = |op, x, y| lesson_for(op, x, y).map(|lesson| lesson.slug);
-        assert_eq!(slug(Op::Multiply, 7, 8), Some("mul-times-7"));
+    fn facts_are_found_in_their_most_specific_lessons() {
+        let found = |op, x, y| slugs(most_specific_lessons(op, x, y));
+        assert_eq!(found(Op::Multiply, 7, 8), ["mul-times-7", "mul-times-8"]);
         // Only the times 12 lesson asks 9 × 12; times 9 stops at 9 × 9.
-        assert_eq!(slug(Op::Multiply, 9, 12), Some("mul-times-12"));
+        assert_eq!(found(Op::Multiply, 9, 12), ["mul-times-12"]);
         // Times 0 and 1 are only in random multiplication.
-        assert_eq!(slug(Op::Multiply, 1, 7), Some("mul-random"));
-        assert_eq!(slug(Op::Divide, 56, 7), Some("div-by-7"));
-        assert_eq!(slug(Op::Add, 3, 4), Some("add-single-no-carry"));
-        assert_eq!(slug(Op::Subtract, 3, 4), None);
+        assert_eq!(found(Op::Multiply, 1, 7), ["mul-random"]);
+        assert_eq!(found(Op::Divide, 56, 7), ["div-by-7"]);
+        assert_eq!(found(Op::Add, 3, 4), ["add-single-no-carry"]);
+        assert!(found(Op::Subtract, 3, 4).is_empty());
     }
 
     #[test]
@@ -193,7 +278,7 @@ mod tests {
             totals("*", 7, 8, 5, 3, 2000.0),
             totals("*", 6, 7, 4, 1, 3000.0),
             totals("*", 6, 8, 4, 0, 900.0),
-            // Too few answers to judge, however slow and wrong.
+            // Too few answers to list, however slow and wrong.
             totals("*", 7, 9, 2, 2, 9000.0),
         ]);
         assert_eq!(labels(&advice.slowest), ["6 × 7", "7 × 8", "6 × 8"]);
@@ -202,20 +287,26 @@ mod tests {
     }
 
     #[test]
-    fn lessons_with_the_most_weak_facts_are_recommended_first() {
+    fn facts_answered_more_often_count_for_more() {
+        let advice = advise(vec![
+            totals("*", 7, 9, 29, 15, 1000.0),
+            totals("-", 4, 3, 3, 2, 1000.0),
+            totals("+", 2, 3, 100, 10, 1000.0),
+        ]);
+        // 2 of 3 is a higher rate than 15 of 29, but says much less.
+        assert_eq!(labels(&advice.most_missed), ["7 × 9", "4 − 3", "2 + 3"]);
+    }
+
+    #[test]
+    fn lessons_that_practice_the_most_weakness_are_recommended_first() {
         let advice = advise(vec![
             totals("*", 7, 8, 5, 3, 2000.0),
             totals("*", 7, 9, 5, 0, 1800.0),
             totals("*", 2, 3, 5, 0, 1700.0),
             totals("/", 56, 7, 5, 2, 500.0),
         ]);
-        let lessons: Vec<(&str, Vec<String>)> = advice
-            .lessons
-            .iter()
-            .map(|(lesson, facts)| (lesson.slug, facts.clone()))
-            .collect();
         assert_eq!(
-            lessons,
+            lessons(&advice),
             [
                 (
                     "mul-times-7",
@@ -224,6 +315,24 @@ mod tests {
                 ("div-by-7", vec!["56 ÷ 7".to_string()]),
                 ("mul-times-2", vec!["2 × 3".to_string()]),
             ]
+        );
+    }
+
+    #[test]
+    fn a_fact_in_two_lessons_goes_with_its_other_weak_facts() {
+        // 6 × 7 is in times 6 and times 7; 7 × 9 is in times 7 and times 9, so times 7
+        // practices both.
+        let advice = advise(vec![
+            totals("*", 6, 7, 10, 8, 1000.0),
+            totals("*", 7, 9, 10, 6, 1000.0),
+            totals("+", 2, 3, 100, 5, 1000.0),
+        ]);
+        assert_eq!(
+            lessons(&advice),
+            [(
+                "mul-times-7",
+                vec!["6 × 7".to_string(), "7 × 9".to_string()]
+            )]
         );
     }
 
