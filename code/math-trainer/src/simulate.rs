@@ -1,0 +1,305 @@
+//! Simulated practice, for trying out statistics without practicing by hand. A simulated
+//! lesson is recorded exactly as if the student had practiced it on the site: the same
+//! questions, scoring, practice time limits and recording are used.
+
+use anyhow::{Context, bail};
+use sqlx::SqlitePool;
+
+use crate::{
+    ALL_LESSONS, Lesson, Question, SHOW_ANSWER_FOR, db, find_lesson, points_for, practice_for,
+    typing_order,
+};
+
+/// The chance that the simulated student pauses on a question, to try out the limit on
+/// the practice time a question credits.
+const PAUSE_CHANCE: f64 = 0.05;
+
+/// Milliseconds in a minute and in a day.
+const MINUTE_MS: i64 = 60 * 1000;
+const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
+
+/// How a simulated student practices a lesson.
+pub struct Practice {
+    /// Questions answered in the lesson.
+    pub questions: u32,
+    /// Whole days before now that the lesson ends.
+    pub days_ago: u32,
+    /// Minutes before that the lesson ends, to spread lessons through a day.
+    pub minutes_ago: u32,
+    /// The chance, from 0 to 1, that a wrong key is pressed while answering a question.
+    pub mistake_rate: f64,
+    /// Typical seconds to type each digit of an answer. Each question takes between half
+    /// and one and a half times as long.
+    pub seconds_per_digit: f64,
+}
+
+/// What a simulated lesson recorded.
+pub struct Simulated {
+    pub lesson_name: &'static str,
+    pub questions: u32,
+    /// Questions with a wrong key.
+    pub mistakes: u32,
+    pub points: u32,
+}
+
+/// A recording planned for a simulated lesson, at milliseconds from the lesson's start.
+enum Planned {
+    WrongKey {
+        number: u32,
+        question: Question,
+        typed: String,
+        key: String,
+        elapsed_ms: f64,
+        at: f64,
+    },
+    Answer {
+        number: u32,
+        question: Question,
+        answer: u8,
+        elapsed_ms: f64,
+        mistake: bool,
+        points: u32,
+        practice_ms: f64,
+        at: f64,
+    },
+}
+
+/// Records a simulated lesson for a registered student. The lesson is the one with
+/// `lesson_slug`, or a random lesson when none is given.
+pub async fn simulate_lesson(
+    db: &SqlitePool,
+    student_id: &str,
+    lesson_slug: Option<&str>,
+    practice: &Practice,
+) -> anyhow::Result<Simulated> {
+    if practice.questions == 0 {
+        bail!("a simulated lesson needs at least one question");
+    }
+    if !(0.0..=1.0).contains(&practice.mistake_rate) {
+        bail!("the mistake rate must be from 0 to 1");
+    }
+    if !(practice.seconds_per_digit.is_finite() && practice.seconds_per_digit > 0.0) {
+        bail!("the seconds per digit must be more than 0");
+    }
+    if student_id == db::GUEST_ID {
+        bail!("guest practice is not recorded");
+    }
+    if db::find_student(db, student_id).await?.is_none() {
+        bail!("there is no student with the id `{student_id}`");
+    }
+    let lesson = match lesson_slug {
+        Some(slug) => find_lesson(slug).with_context(|| format!("there is no lesson `{slug}`"))?,
+        None => &ALL_LESSONS[rand::random_range(0..ALL_LESSONS.len())],
+    };
+
+    let plan = plan_lesson(lesson, practice);
+    // Place the lesson so its last answer is `days_ago` days and `minutes_ago` minutes
+    // before now.
+    let last_at = plan.iter().fold(0.0, |last, planned| match planned {
+        Planned::Answer { at, .. } => at.max(last),
+        Planned::WrongKey { .. } => last,
+    });
+    let start = db::now_ms()
+        - i64::from(practice.days_ago) * DAY_MS
+        - i64::from(practice.minutes_ago) * MINUTE_MS
+        - last_at.round() as i64;
+    let time = |at: f64| start + at.round() as i64;
+
+    let session_id = db::start_session(db, student_id, lesson.slug, start).await?;
+    let asked = |question_number, question: Question| db::Asked {
+        session_id,
+        question_number,
+        op: question.op.signal(),
+        x: question.x,
+        y: question.y,
+    };
+    let mut simulated = Simulated {
+        lesson_name: lesson.name,
+        questions: 0,
+        mistakes: 0,
+        points: 0,
+    };
+    for planned in plan {
+        match planned {
+            Planned::WrongKey {
+                number,
+                question,
+                typed,
+                key,
+                elapsed_ms,
+                at,
+            } => {
+                let asked = asked(number, question);
+                db::record_wrong_key(db, &asked, &typed, &key, elapsed_ms, time(at)).await?;
+            }
+            Planned::Answer {
+                number,
+                question,
+                answer,
+                elapsed_ms,
+                mistake,
+                points,
+                practice_ms,
+                at,
+            } => {
+                let answered = db::Answered {
+                    question: asked(number, question),
+                    answer,
+                    elapsed_ms,
+                    mistake,
+                    points,
+                    practice_ms,
+                };
+                db::record_answer(db, &answered, time(at)).await?;
+                simulated.questions += 1;
+                simulated.mistakes += u32::from(mistake);
+                simulated.points += points;
+            }
+        }
+    }
+    Ok(simulated)
+}
+
+/// Plans the questions of a simulated lesson, with their wrong keys and answers, timed
+/// from the moment the lesson page is opened.
+fn plan_lesson(lesson: &Lesson, practice: &Practice) -> Vec<Planned> {
+    let mut plan = Vec::new();
+    // The first question appears a moment after the page is opened.
+    let mut asked_at = 1000.0;
+    let mut previous = None;
+    for number in 1..=practice.questions {
+        let question = match previous {
+            Some(previous) => lesson.next_question(previous),
+            None => lesson.random_question(),
+        };
+        previous = Some(question);
+        let answer = lesson
+            .answer(question.op, question.x, question.y)
+            .expect("lessons ask questions of their own kinds");
+        let expected = typing_order(question.op, answer);
+        let digits = expected.len();
+
+        let mut elapsed_ms =
+            digits as f64 * practice.seconds_per_digit * 1000.0 * rand::random_range(0.5..1.5);
+        if rand::random_bool(PAUSE_CHANCE) {
+            elapsed_ms += rand::random_range(10_000.0..60_000.0);
+        }
+        let mistake = rand::random_bool(practice.mistake_rate);
+        if mistake {
+            // A wrong key in place of one of the digits, partway through answering.
+            let place = rand::random_range(0..digits);
+            let right = expected.as_bytes()[place];
+            let key = loop {
+                let key = b'0' + rand::random_range(0..10u8);
+                if key != right {
+                    break key;
+                }
+            };
+            let wrong_elapsed_ms = elapsed_ms * rand::random_range(0.2..0.9);
+            plan.push(Planned::WrongKey {
+                number,
+                question,
+                typed: expected[..place].to_string(),
+                key: char::from(key).to_string(),
+                elapsed_ms: wrong_elapsed_ms,
+                at: asked_at + wrong_elapsed_ms,
+            });
+        }
+        let points = if mistake {
+            0
+        } else {
+            points_for(elapsed_ms, digits)
+        };
+        plan.push(Planned::Answer {
+            number,
+            question,
+            answer,
+            elapsed_ms,
+            mistake,
+            points,
+            practice_ms: practice_for(elapsed_ms, digits),
+            at: asked_at + elapsed_ms,
+        });
+        // The answer is shown briefly before the next question appears.
+        asked_at += elapsed_ms + SHOW_ANSWER_FOR.as_millis() as f64;
+    }
+    plan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn practice(questions: u32, days_ago: u32, mistake_rate: f64) -> Practice {
+        Practice {
+            questions,
+            days_ago,
+            minutes_ago: 0,
+            mistake_rate,
+            seconds_per_digit: 1.0,
+        }
+    }
+
+    #[tokio::test]
+    async fn simulated_lessons_show_in_statistics() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let simulated = simulate_lesson(&db, "erin", Some("mul-times-7"), &practice(30, 2, 0.5))
+            .await
+            .unwrap();
+        assert_eq!(simulated.questions, 30);
+
+        let stats = db::student_stats(&db, "erin").await.unwrap();
+        assert_eq!(stats.totals.questions, 30);
+        assert_eq!(stats.totals.clean, i64::from(30 - simulated.mistakes));
+        assert_eq!(stats.totals.points, i64::from(simulated.points));
+        assert_eq!(stats.sessions, 1);
+        assert_eq!(stats.days, 1);
+        assert_eq!(stats.days_since_last, Some(2));
+        // Answers to times 7 have at most 2 digits, so each credits at most 10 seconds.
+        assert!(stats.practice_ms > 0 && stats.practice_ms <= 30 * 10_000);
+        assert_eq!(stats.lessons.len(), 1);
+        assert_eq!(stats.lessons[0].0, "mul-times-7");
+    }
+
+    #[tokio::test]
+    async fn a_random_lesson_is_simulated_when_none_is_given() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let simulated = simulate_lesson(&db, "erin", None, &practice(5, 0, 0.0))
+            .await
+            .unwrap();
+        assert_eq!(simulated.mistakes, 0);
+        let stats = db::student_stats(&db, "erin").await.unwrap();
+        assert_eq!(stats.totals.questions, 5);
+        assert_eq!(stats.days_since_last, Some(0));
+    }
+
+    #[tokio::test]
+    async fn only_registered_students_and_known_lessons_are_simulated() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let ok = practice(5, 0, 0.1);
+        assert!(simulate_lesson(&db, "nobody", None, &ok).await.is_err());
+        assert!(simulate_lesson(&db, db::GUEST_ID, None, &ok).await.is_err());
+        assert!(
+            simulate_lesson(&db, "erin", Some("no-such-lesson"), &ok)
+                .await
+                .is_err()
+        );
+        assert!(
+            simulate_lesson(&db, "erin", None, &practice(0, 0, 0.1))
+                .await
+                .is_err()
+        );
+        assert!(
+            simulate_lesson(&db, "erin", None, &practice(5, 0, 1.5))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            db::student_stats(&db, "erin").await.unwrap(),
+            db::Stats::default()
+        );
+    }
+}

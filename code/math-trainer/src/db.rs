@@ -119,21 +119,21 @@ pub async fn add_student(db: &SqlitePool, id: &str, name: &str) -> anyhow::Resul
     }
 }
 
-/// Starts a practice session for a student on a lesson, returning its id.
+/// Starts a practice session for a student on a lesson at time `at`, returning its id.
 pub async fn start_session(
     db: &SqlitePool,
     student_id: &str,
     lesson_slug: &str,
+    at: i64,
 ) -> sqlx::Result<i64> {
-    let now = now_ms();
     sqlx::query_scalar(
         "INSERT INTO practice_sessions (student_id, lesson_slug, started_at, ended_at) \
          VALUES (?, ?, ?, ?) RETURNING id",
     )
     .bind(student_id)
     .bind(lesson_slug)
-    .bind(now)
-    .bind(now)
+    .bind(at)
+    .bind(at)
     .fetch_one(db)
     .await
 }
@@ -181,10 +181,10 @@ pub struct Answered<'a> {
     pub practice_ms: f64,
 }
 
-/// Records an answered question, adds its practice time to its session, and extends the
-/// session to now. A question that is already recorded for the session, such as from a
-/// resent request, is not recorded or credited again.
-pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>) -> sqlx::Result<()> {
+/// Records a question answered at time `at`, adds its practice time to its session, and
+/// extends the session to `at`. A question that is already recorded for the session, such
+/// as from a resent request, is not recorded or credited again.
+pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>, at: i64) -> sqlx::Result<()> {
     let Answered {
         question: asked,
         answer,
@@ -193,7 +193,6 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>) -> sqlx::Re
         points,
         practice_ms,
     } = answered;
-    let now = now_ms();
     let mut tx = db.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO answers \
@@ -210,7 +209,7 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>) -> sqlx::Re
     .bind(elapsed_ms)
     .bind(mistake)
     .bind(points)
-    .bind(now)
+    .bind(at)
     .execute(&mut *tx)
     .await?;
     let credited = if inserted.rows_affected() == 1 {
@@ -223,7 +222,7 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>) -> sqlx::Re
          SET ended_at = MAX(ended_at, ?), practice_ms = practice_ms + ? \
          WHERE id = ?",
     )
-    .bind(now)
+    .bind(at)
     .bind(credited)
     .bind(asked.session_id)
     .execute(&mut *tx)
@@ -231,13 +230,14 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>) -> sqlx::Re
     tx.commit().await
 }
 
-/// Records a wrong key pressed while answering a question.
+/// Records a wrong key pressed at time `at` while answering a question.
 pub async fn record_wrong_key(
     db: &SqlitePool,
     asked: &Asked<'_>,
     typed: &str,
     key: &str,
     elapsed_ms: f64,
+    at: i64,
 ) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT INTO wrong_keys \
@@ -252,7 +252,7 @@ pub async fn record_wrong_key(
     .bind(typed)
     .bind(key)
     .bind(elapsed_ms)
-    .bind(now_ms())
+    .bind(at)
     .execute(db)
     .await?;
     Ok(())
@@ -364,7 +364,7 @@ pub async fn student_stats(db: &SqlitePool, student_id: &str) -> sqlx::Result<St
 }
 
 /// The current time in Unix milliseconds, as times are stored.
-fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as i64)
@@ -432,7 +432,9 @@ mod tests {
         let db = open_in_memory().await.unwrap();
         add_student(&db, "erin", "Erin").await.unwrap();
         add_student(&db, "orion", "Orion").await.unwrap();
-        let session = start_session(&db, "erin", "mul-times-7").await.unwrap();
+        let session = start_session(&db, "erin", "mul-times-7", now_ms())
+            .await
+            .unwrap();
         assert!(
             owns_session(&db, session, "erin", "mul-times-7")
                 .await
@@ -462,30 +464,58 @@ mod tests {
         add_student(&db, "orion", "Orion").await.unwrap();
         assert_eq!(student_stats(&db, "erin").await.unwrap(), Stats::default());
 
-        let times_7 = start_session(&db, "erin", "mul-times-7").await.unwrap();
-        record_answer(&db, &answered(asked(times_7, 1, 7, 8), 1000.0, false))
+        let times_7 = start_session(&db, "erin", "mul-times-7", now_ms())
             .await
             .unwrap();
-        record_wrong_key(&db, &asked(times_7, 2, 7, 6), "", "4", 800.0)
+        record_answer(
+            &db,
+            &answered(asked(times_7, 1, 7, 8), 1000.0, false),
+            now_ms(),
+        )
+        .await
+        .unwrap();
+        record_wrong_key(&db, &asked(times_7, 2, 7, 6), "", "4", 800.0, now_ms())
             .await
             .unwrap();
-        record_answer(&db, &answered(asked(times_7, 2, 7, 6), 2000.0, true))
-            .await
-            .unwrap();
+        record_answer(
+            &db,
+            &answered(asked(times_7, 2, 7, 6), 2000.0, true),
+            now_ms(),
+        )
+        .await
+        .unwrap();
         // A resent answer is not counted twice.
-        record_answer(&db, &answered(asked(times_7, 2, 7, 6), 2000.0, true))
+        record_answer(
+            &db,
+            &answered(asked(times_7, 2, 7, 6), 2000.0, true),
+            now_ms(),
+        )
+        .await
+        .unwrap();
+        let times_8 = start_session(&db, "erin", "mul-times-8", now_ms())
             .await
             .unwrap();
-        let times_8 = start_session(&db, "erin", "mul-times-8").await.unwrap();
-        record_answer(&db, &answered(asked(times_8, 1, 8, 8), 3000.0, false))
-            .await
-            .unwrap();
+        record_answer(
+            &db,
+            &answered(asked(times_8, 1, 8, 8), 3000.0, false),
+            now_ms(),
+        )
+        .await
+        .unwrap();
         // Sessions without answers, and other students' answers, are left out.
-        start_session(&db, "erin", "mul-times-9").await.unwrap();
-        let other = start_session(&db, "orion", "mul-times-7").await.unwrap();
-        record_answer(&db, &answered(asked(other, 1, 7, 8), 500.0, false))
+        start_session(&db, "erin", "mul-times-9", now_ms())
             .await
             .unwrap();
+        let other = start_session(&db, "orion", "mul-times-7", now_ms())
+            .await
+            .unwrap();
+        record_answer(
+            &db,
+            &answered(asked(other, 1, 7, 8), 500.0, false),
+            now_ms(),
+        )
+        .await
+        .unwrap();
 
         let stats = student_stats(&db, "erin").await.unwrap();
         assert_eq!(

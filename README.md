@@ -44,6 +44,14 @@ To start over with a fresh database holding the test students, stop the server a
 scripts/db-reset.sh
 ```
 
+To see statistics without practicing by hand, fill the fresh database with a month of simulated practice for the test student Patrick:
+
+```
+scripts/db-simulate.sh
+```
+
+To record a single simulated lesson instead, see `cargo run --bin math-trainer -- simulate-lesson --help`.
+
 ## Quick Links
 
 - [Product Design](docs/design.md)

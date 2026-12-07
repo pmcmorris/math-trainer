@@ -28,6 +28,29 @@ enum Command {
         /// Name shown on the site.
         name: String,
     },
+    /// Records a simulated lesson for a student, as if they had practiced it on the site,
+    /// to try out statistics.
+    SimulateLesson {
+        /// Id of the student who practices.
+        student: String,
+        /// Lesson to practice, such as `mul-times-7`. A random lesson when left out.
+        lesson: Option<String>,
+        /// Questions answered in the lesson.
+        #[arg(long, default_value_t = 20)]
+        questions: u32,
+        /// Whole days before now that the lesson ends.
+        #[arg(long, default_value_t = 0)]
+        days_ago: u32,
+        /// Minutes before that the lesson ends, to spread lessons through a day.
+        #[arg(long, default_value_t = 0)]
+        minutes_ago: u32,
+        /// Chance, from 0 to 1, of a wrong key while answering a question.
+        #[arg(long, default_value_t = 0.15)]
+        mistake_rate: f64,
+        /// Typical seconds to type each digit of an answer.
+        #[arg(long, default_value_t = 1.0)]
+        seconds_per_digit: f64,
+    },
 }
 
 #[tokio::main]
@@ -36,11 +59,10 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let db = math_trainer::open_database(&args.database).await?;
 
-    if let Some(Command::AddStudent { id, name }) = args.command {
-        math_trainer::add_student(&db, &id, &name).await?;
-        println!("added student {name} ({id})");
+    if let Some(command) = args.command {
+        let result = run(&db, command).await;
         db.close().await;
-        return Ok(());
+        return result;
     }
 
     let listener = TcpListener::bind(args.addr).await?;
@@ -52,6 +74,45 @@ async fn main() -> anyhow::Result<()> {
 
     db.close().await;
     tracing::info!("shut down");
+    Ok(())
+}
+
+/// Runs a command other than serving the site.
+async fn run(db: &sqlx::SqlitePool, command: Command) -> anyhow::Result<()> {
+    match command {
+        Command::AddStudent { id, name } => {
+            math_trainer::add_student(db, &id, &name).await?;
+            println!("added student {name} ({id})");
+        }
+        Command::SimulateLesson {
+            student,
+            lesson,
+            questions,
+            days_ago,
+            minutes_ago,
+            mistake_rate,
+            seconds_per_digit,
+        } => {
+            let practice = math_trainer::Practice {
+                questions,
+                days_ago,
+                minutes_ago,
+                mistake_rate,
+                seconds_per_digit,
+            };
+            let simulated =
+                math_trainer::simulate_lesson(db, &student, lesson.as_deref(), &practice).await?;
+            let when = match days_ago {
+                0 => "today".to_string(),
+                1 => "yesterday".to_string(),
+                days => format!("{days} days ago"),
+            };
+            println!(
+                "simulated {} for {student} {when}: {} questions, {} with mistakes, {} points",
+                simulated.lesson_name, simulated.questions, simulated.mistakes, simulated.points
+            );
+        }
+    }
     Ok(())
 }
 

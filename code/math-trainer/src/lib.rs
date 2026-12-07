@@ -1,4 +1,5 @@
 mod db;
+mod simulate;
 
 use std::borrow::Cow;
 use std::convert::Infallible;
@@ -21,6 +22,7 @@ use sqlx::SqlitePool;
 
 use db::Student;
 pub use db::{add_student, open as open_database};
+pub use simulate::{Practice, Simulated, simulate_lesson};
 
 /// Name of the cookie that identifies the current student.
 const STUDENT_COOKIE: &str = "student-id";
@@ -1019,7 +1021,7 @@ async fn lesson(
     let session = if student.id == db::GUEST_ID {
         None
     } else {
-        Some(db::start_session(&db, &student.id, lesson.slug).await?)
+        Some(db::start_session(&db, &student.id, lesson.slug, db::now_ms()).await?)
     };
     let Question { op, x, y } = lesson.random_question();
     let digits = lesson
@@ -1222,9 +1224,17 @@ async fn lesson_key(
                 points,
                 practice_ms: practice_for(state.elapsed, expected.len()),
             };
-            db::record_answer(&db, &answered).await?;
+            db::record_answer(&db, &answered, db::now_ms()).await?;
         } else if !correct && printable {
-            db::record_wrong_key(&db, &asked, &state.answer, &state.key, state.elapsed).await?;
+            db::record_wrong_key(
+                &db,
+                &asked,
+                &state.answer,
+                &state.key,
+                state.elapsed,
+                db::now_ms(),
+            )
+            .await?;
         }
     }
     Ok(Sse::new(async_stream::stream! {
@@ -1529,7 +1539,9 @@ mod tests {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
         db::add_student(&db, "orion", "Orion").await.unwrap();
-        let session = db::start_session(&db, "erin", "mul-times-7").await.unwrap();
+        let session = db::start_session(&db, "erin", "mul-times-7", db::now_ms())
+            .await
+            .unwrap();
         let status = press(
             &db,
             signed_in("orion"),
@@ -1547,7 +1559,9 @@ mod tests {
     async fn guest_practice_is_not_recorded() {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
-        let session = db::start_session(&db, "erin", "mul-times-7").await.unwrap();
+        let session = db::start_session(&db, "erin", "mul-times-7", db::now_ms())
+            .await
+            .unwrap();
         let status = press(
             &db,
             signed_in(db::GUEST_ID),
@@ -1579,7 +1593,11 @@ mod tests {
     async fn idle_time_on_a_question_is_not_practice_time() {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
-        let session = Some(db::start_session(&db, "erin", "mul-times-7").await.unwrap());
+        let session = Some(
+            db::start_session(&db, "erin", "mul-times-7", db::now_ms())
+                .await
+                .unwrap(),
+        );
         // 56 has two answer boxes, so the question credits at most 10 seconds.
         let mut last = key_press(session, "5", "6", false);
         last.0.elapsed = 60_000.0;
