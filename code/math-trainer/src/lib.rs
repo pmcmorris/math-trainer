@@ -437,7 +437,8 @@ fn picker(signal: &str, label: &str, options: &[(&str, &str)]) -> Markup {
     }
 }
 
-/// Charts of a period's points, questions and accuracy on each day, oldest first.
+/// Charts of a period's practice minutes, questions, points and accuracy on each day,
+/// oldest first.
 fn daily_charts(days: &[db::DayTotals]) -> Markup {
     // A week's days are labeled by weekday; longer runs by date, as fewer are labeled.
     let by_weekday = days.len() <= 7;
@@ -461,8 +462,13 @@ fn daily_charts(days: &[db::DayTotals]) -> Markup {
     html! {
         div."charts" {
             figure {
-                figcaption { "Points" }
-                (chart::bars("Points per day", &points(|day| day.points as f64), "points"))
+                figcaption { "Minutes" }
+                (chart::bars(
+                    "Minutes of practice per day",
+                    // To a tenth of a minute, so a short day still has a bar.
+                    &points(|day| (day.practice_ms as f64 / 6_000.0).round() / 10.0),
+                    "minutes",
+                ))
             }
             figure {
                 figcaption { "Questions" }
@@ -471,6 +477,10 @@ fn daily_charts(days: &[db::DayTotals]) -> Markup {
                     &points(|day| day.questions as f64),
                     "questions",
                 ))
+            }
+            figure {
+                figcaption { "Points" }
+                (chart::bars("Points per day", &points(|day| day.points as f64), "points"))
             }
             figure {
                 figcaption { "Accuracy" }
@@ -1987,7 +1997,7 @@ mod tests {
         // The longer periods choose between charts and tables, with charts shown and
         // tables hidden to begin with; today has only tables.
         assert_eq!(page.matches(r#"aria-label="View""#).count(), 2, "{page}");
-        assert_eq!(page.matches(r#"<svg class="chart""#).count(), 6, "{page}");
+        assert_eq!(page.matches(r#"<svg class="chart""#).count(), 8, "{page}");
         assert_eq!(
             page.matches(r#"style="display: none" data-show="$_view == 'tables'""#)
                 .count(),
