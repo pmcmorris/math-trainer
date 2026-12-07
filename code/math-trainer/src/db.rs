@@ -373,6 +373,62 @@ pub async fn student_stats(db: &SqlitePool, student_id: &str, since: i64) -> sql
     })
 }
 
+/// A student's practice on one day, in the server's time zone.
+#[derive(Debug, PartialEq, sqlx::FromRow)]
+pub struct DayTotals {
+    /// The date, as `YYYY-MM-DD`.
+    pub date: String,
+    /// The day of the week, from 0 for Sunday to 6 for Saturday.
+    pub weekday: i64,
+    /// Milliseconds of practice credited by the day's answers.
+    pub practice_ms: i64,
+    pub questions: i64,
+    pub points: i64,
+}
+
+/// A student's practice on each day from the first day they practiced on at or after
+/// `since`, in Unix milliseconds, through today, newest first. Days without practice
+/// are included, with nothing practiced; none are returned if they did not practice.
+/// Practice counts toward the day its session started.
+pub async fn daily_totals(
+    db: &SqlitePool,
+    student_id: &str,
+    since: i64,
+) -> sqlx::Result<Vec<DayTotals>> {
+    sqlx::query_as(
+        "WITH RECURSIVE \
+         practiced AS ( \
+             SELECT date(s.started_at / 1000, 'unixepoch', 'localtime') AS date, \
+                 SUM(s.practice_ms) AS practice_ms, \
+                 SUM(q.questions) AS questions, \
+                 SUM(q.points) AS points \
+             FROM practice_sessions s \
+             JOIN (SELECT session_id, COUNT(*) AS questions, SUM(points) AS points \
+                   FROM answers GROUP BY session_id) q ON q.session_id = s.id \
+             WHERE s.student_id = ?1 AND s.started_at >= ?2 \
+             GROUP BY 1 \
+         ), \
+         days(date) AS ( \
+             SELECT MIN(date) FROM practiced \
+             UNION ALL \
+             SELECT date(date, '+1 day') FROM days \
+             WHERE date < date('now', 'localtime') \
+         ) \
+         SELECT d.date, \
+             CAST(strftime('%w', d.date) AS INTEGER) AS weekday, \
+             COALESCE(p.practice_ms, 0) AS practice_ms, \
+             COALESCE(p.questions, 0) AS questions, \
+             COALESCE(p.points, 0) AS points \
+         FROM days d LEFT JOIN practiced p ON p.date = d.date \
+         WHERE d.date IS NOT NULL \
+         ORDER BY d.date DESC",
+    )
+    .bind(student_id)
+    .bind(since)
+    .fetch_all(db)
+    .await
+}
+
 /// Whole days, in the server's time zone, since the student last answered a question,
 /// over all time; 0 is today. None if they have never answered one.
 pub async fn days_since_practice(db: &SqlitePool, student_id: &str) -> sqlx::Result<Option<i64>> {
@@ -464,6 +520,54 @@ mod tests {
             .map(|student| student.name)
             .collect();
         assert_eq!(names, ["Erin", "Orion"]);
+    }
+
+    #[tokio::test]
+    async fn practice_is_totaled_for_each_day_with_days_off_included() {
+        let db = open_in_memory().await.unwrap();
+        add_student(&db, "erin", "Erin").await.unwrap();
+        assert!(daily_totals(&db, "erin", 0).await.unwrap().is_empty());
+        // Two sessions 3 days ago and one today, an hour into each day.
+        let three_days_ago = start_of_day(&db, 3).await.unwrap() + HOUR;
+        let today = start_of_day(&db, 0).await.unwrap();
+        for (at, elapsed_ms) in [
+            (three_days_ago, 2000.0),
+            (three_days_ago + HOUR, 3000.0),
+            (today, 4000.0),
+        ] {
+            let session = start_session(&db, "erin", "mul-times-7", at).await.unwrap();
+            for number in 1..=2 {
+                record_answer(
+                    &db,
+                    &answered(asked(session, number, 7, number as u8), elapsed_ms, false),
+                    at,
+                )
+                .await
+                .unwrap();
+            }
+        }
+        let days = daily_totals(&db, "erin", 0).await.unwrap();
+        let summary: Vec<(i64, i64, i64)> = days
+            .iter()
+            .map(|day| (day.practice_ms, day.questions, day.points))
+            .collect();
+        // Newest first: today, two days off, then the day with two sessions.
+        assert_eq!(
+            summary,
+            [(8000, 2, 8), (0, 0, 0), (0, 0, 0), (10_000, 4, 16)]
+        );
+        let date: String = sqlx::query_scalar("SELECT date('now', 'localtime')")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(days[0].date, date);
+        assert!((0..7).contains(&days[0].weekday));
+        // Practice before `since` is left out, and the days before the first practice.
+        let since_yesterday = daily_totals(&db, "erin", start_of_day(&db, 1).await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(since_yesterday.len(), 1);
+        assert!(daily_totals(&db, "orion", 0).await.unwrap().is_empty());
     }
 
     #[tokio::test]

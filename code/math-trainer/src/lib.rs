@@ -154,15 +154,23 @@ struct Periods {
 struct Period {
     stats: db::Stats,
     advice: advice::Advice,
+    /// Practice on each day, newest first, for periods longer than a day.
+    days: Option<Vec<db::DayTotals>>,
 }
 
 impl Period {
     /// The period of today and the `days_before` days before it.
     async fn of(db: &SqlitePool, student_id: &str, days_before: u32) -> sqlx::Result<Self> {
         let since = db::start_of_day(db, days_before).await?;
+        let days = if days_before > 0 {
+            Some(db::daily_totals(db, student_id, since).await?)
+        } else {
+            None
+        };
         Ok(Period {
             stats: db::student_stats(db, student_id, since).await?,
             advice: advice::advise(db::fact_totals(db, student_id, since).await?),
+            days,
         })
     }
 }
@@ -296,8 +304,9 @@ fn stats_view(periods: &Periods) -> Markup {
 }
 
 /// One period of a student's practice statistics: totals in tiles, with `count` as the
-/// last tile, then the facts to practice, then a row for each lesson practiced. A period
-/// without practice shows `empty` instead.
+/// last tile, then, for periods longer than a day, a row for each day, then the facts to
+/// practice and a row for each lesson practiced. A period without practice shows `empty`
+/// instead.
 fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
     let stats = &period.stats;
     let totals = &stats.totals;
@@ -330,6 +339,40 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
                 div { dt { "Practice time" } dd { (practice_time(stats.practice_ms)) } }
                 div { dt { (count.0) } dd { (count.1) } }
             }
+            @if let Some(days) = &period.days {
+                h2."period-heading" { "Practice Frequency" }
+                div."wide" {
+                    table."lesson-stats"."practice-days" {
+                        thead {
+                            tr {
+                                th scope="col" { "Date" }
+                                th scope="col" { "Minutes" }
+                                th scope="col" { "Questions" }
+                                th scope="col" { "Points" }
+                            }
+                        }
+                        tbody {
+                            @for day in days {
+                                @if day.questions == 0 {
+                                    tr."day-off" {
+                                        th scope="row" { (day_label(day)) }
+                                        td { "–" }
+                                        td { "–" }
+                                        td { "–" }
+                                    }
+                                } @else {
+                                    tr {
+                                        th scope="row" { (day_label(day)) }
+                                        td { (practice_minutes(day.practice_ms)) }
+                                        td { (day.questions) }
+                                        td { (day.points) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             (weak_facts_view(&period.advice))
             h2."period-heading" { "Lessons Logged" }
             div."wide" {
@@ -357,6 +400,40 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
                 }
             }
         }
+    }
+}
+
+/// A day's date as shown, such as `Mon, Dec 7`.
+fn day_label(day: &db::DayTotals) -> String {
+    const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let weekday = usize::try_from(day.weekday)
+        .ok()
+        .and_then(|weekday| WEEKDAYS.get(weekday));
+    // The date is `YYYY-MM-DD`.
+    let month = day
+        .date
+        .get(5..7)
+        .and_then(|month| month.parse::<usize>().ok())
+        .and_then(|month| MONTHS.get(month.checked_sub(1)?));
+    let day_of_month = day.date.get(8..10).and_then(|d| d.parse::<u32>().ok());
+    match (weekday, month, day_of_month) {
+        (Some(weekday), Some(month), Some(day_of_month)) => {
+            format!("{weekday}, {month} {day_of_month}")
+        }
+        _ => day.date.clone(),
+    }
+}
+
+/// Practice time in whole minutes, or `<1` for some practice that rounds to none.
+fn practice_minutes(practice_ms: i64) -> String {
+    let minutes = (practice_ms as f64 / 60_000.0).round();
+    if minutes == 0.0 && practice_ms > 0 {
+        "<1".to_string()
+    } else {
+        format!("{minutes}")
     }
 }
 
@@ -2007,6 +2084,19 @@ mod tests {
 
     #[test]
     fn statistics_are_formatted_for_reading() {
+        let day = |date: &str, weekday| db::DayTotals {
+            date: date.to_string(),
+            weekday,
+            practice_ms: 0,
+            questions: 0,
+            points: 0,
+        };
+        assert_eq!(day_label(&day("2026-12-07", 1)), "Mon, Dec 7");
+        assert_eq!(day_label(&day("2026-01-31", 6)), "Sat, Jan 31");
+        assert_eq!(day_label(&day("nonsense", 9)), "nonsense");
+        assert_eq!(practice_minutes(0), "0");
+        assert_eq!(practice_minutes(20_000), "<1");
+        assert_eq!(practice_minutes(150_000), "3");
         assert_eq!(practice_time(45_000), "45 s");
         assert_eq!(practice_time(12 * 60_000 + 30_000), "12 min");
         assert_eq!(practice_time(65 * 60_000), "1 h 5 min");

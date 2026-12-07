@@ -100,6 +100,9 @@ main {
 .weak-facts h2,
 .period-heading { font-size: 1.25rem; font-weight: 600; }
 .period-heading { margin-top: 2rem; }
+/* Days without practice in the practice frequency table. */
+.practice-days .day-off th,
+.practice-days .day-off td { color: var(--text-muted); }
 /* The lessons for a student's weakest facts, on the lessons page: each button names the
    lesson, with the weak facts it practices below. */
 .practice-next .button { display: flex; flex-direction: column; gap: 0.2rem; }
