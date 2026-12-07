@@ -341,8 +341,8 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
                 div { dt { (count.0) } dd { (count.1) } }
             }
             @if let Some(days) = &period.days {
-                h2."period-heading" { "Practice Frequency" }
                 (daily_charts(days))
+                h2."period-heading" { "Practice Frequency" }
                 div."wide" {
                     table."lesson-stats"."practice-days" {
                         thead {
