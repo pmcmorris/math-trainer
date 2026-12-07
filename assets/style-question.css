@@ -70,7 +70,20 @@
 .lesson-progress::-webkit-progress-bar { border-radius: 0.2rem; background: var(--bg); }
 .lesson-progress::-webkit-progress-value { border-radius: 0.2rem; background: var(--accent); }
 .lesson-progress::-moz-progress-bar { border-radius: 0.2rem; background: var(--accent); }
-.complete { text-align: center; }
+/* The completed lesson card is as wide as its chart, which has no width of its own. */
+.complete {
+    width: min(34rem, calc(100% - 2rem));
+    box-sizing: border-box;
+    padding-inline: clamp(1rem, 5vw, 3rem);
+    text-align: center;
+}
 .complete h1 { margin-top: 0; }
+.lesson-chart { margin: 0 0 1.25rem; }
+.lesson-chart figcaption {
+    margin-bottom: 0.25rem;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    text-align: left;
+}
 .complete .choices { margin-top: 1.5rem; }
 .complete .choices .button + .button { margin-top: 0.5rem; }

@@ -455,6 +455,27 @@ pub async fn days_since_practice(db: &SqlitePool, student_id: &str) -> sqlx::Res
     .await
 }
 
+/// One answered question of a practice session.
+#[derive(Debug, PartialEq, sqlx::FromRow)]
+pub struct SessionAnswer {
+    pub question_number: i64,
+    pub answer: i64,
+    pub elapsed_ms: f64,
+    pub mistake: bool,
+    pub points: i64,
+}
+
+/// A practice session's answered questions, in the order they were asked.
+pub async fn session_answers(db: &SqlitePool, session_id: i64) -> sqlx::Result<Vec<SessionAnswer>> {
+    sqlx::query_as(
+        "SELECT question_number, answer, elapsed_ms, mistake, points \
+         FROM answers WHERE session_id = ? ORDER BY question_number",
+    )
+    .bind(session_id)
+    .fetch_all(db)
+    .await
+}
+
 /// Totals for one fact, such as 7 × 8, over a student's answers to it.
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
 pub struct FactTotals {

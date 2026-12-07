@@ -16,7 +16,10 @@ use axum::{
     routing::{get, post},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
-use datastar::{axum::ReadSignals, prelude::PatchSignals};
+use datastar::{
+    axum::ReadSignals,
+    prelude::{PatchElements, PatchSignals},
+};
 use maud::{DOCTYPE, Markup, html};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
@@ -1485,9 +1488,12 @@ async fn lesson(
             // Hidden until Datastar shows it, once the lesson is complete.
             div."card"."complete" style="display: none" data-show="$finished" {
                 h1 { "Lesson complete!" }
-                p {
-                    "You scored " span."score-value" data-text="$score" { "0" }
-                    " points in " span data-text="$question" { "0" } " questions."
+                // Replaced by the lesson's chart and statistics when it is recorded.
+                div #(LESSON_SUMMARY_ID) {
+                    p {
+                        "You scored " span."score-value" data-text="$score" { "0" }
+                        " points in " span data-text="$question" { "0" } " questions."
+                    }
                 }
                 div."choices" {
                     // Relative to this page: the lesson itself, and the lessons page.
@@ -1498,6 +1504,55 @@ async fn lesson(
         },
     )
     .into_response())
+}
+
+/// Id of the element on the lesson page that a recorded lesson's summary replaces once
+/// the lesson is complete.
+const LESSON_SUMMARY_ID: &str = "lesson-summary";
+
+/// A summary of a completed lesson's answers: a chart of the digits per second of each
+/// question, then totals in tiles.
+fn lesson_summary(answers: &[db::SessionAnswer]) -> Markup {
+    let digits = |answer: &db::SessionAnswer| answer.answer.to_string().len();
+    // Practice time counts each answer up to its limit, so a pause does not make a
+    // question look slow.
+    let practice_ms = |answer: &db::SessionAnswer| practice_for(answer.elapsed_ms, digits(answer));
+    let points: Vec<chart::Point> = answers
+        .iter()
+        .map(|answer| chart::Point {
+            day: format!("Question {}", answer.question_number),
+            axis_label: answer.question_number.to_string(),
+            value: Some(digits(answer) as f64 * 1000.0 / practice_ms(answer).max(1.0)),
+        })
+        .collect();
+    let questions = answers.len() as i64;
+    let totals = db::AnswerTotals {
+        questions,
+        clean: answers.iter().filter(|answer| !answer.mistake).count() as i64,
+        points: answers.iter().map(|answer| answer.points).sum(),
+        mean_ms: (questions > 0).then(|| {
+            answers.iter().map(|answer| answer.elapsed_ms).sum::<f64>() / questions as f64
+        }),
+    };
+    let total_digits: usize = answers.iter().map(digits).sum();
+    let total_practice_ms: f64 = answers.iter().map(practice_ms).sum();
+    let speed = total_digits as f64 * 1000.0 / total_practice_ms.max(1.0);
+    html! {
+        div #(LESSON_SUMMARY_ID) {
+            figure."lesson-chart" {
+                figcaption { "Digits per second" }
+                (chart::rate_line("Digits per second for each question", &points, "digits per second"))
+            }
+            dl."stat-tiles" {
+                div { dt { "Questions" } dd { (totals.questions) } }
+                div { dt { "Accuracy" } dd { (accuracy(&totals)) } }
+                div { dt { "Points" } dd { (totals.points) } }
+                div { dt { "Average time" } dd { (mean_time(&totals)) } }
+                div { dt { "Practice time" } dd { (practice_time(total_practice_ms.round() as i64)) } }
+                div { dt { "Digits per second" } dd { (format!("{speed:.2}")) } }
+            }
+        }
+    }
 }
 
 /// A key press on a lesson page, along with the question it answers.
@@ -1662,6 +1717,14 @@ async fn lesson_key(
             .await?;
         }
     }
+    // A recorded lesson that this answer completes is summarized from its answers.
+    let finished = complete && earned >= LESSON_PRACTICE_MS;
+    let summary = match session {
+        Some(session_id) if finished => {
+            Some(lesson_summary(&db::session_answers(&db, session_id).await?).into_string())
+        }
+        _ => None,
+    };
     Ok(Sse::new(async_stream::stream! {
         if correct {
             if !complete {
@@ -1677,7 +1740,10 @@ async fn lesson_key(
                 "earned": earned,
             })))));
             tokio::time::sleep(SHOW_ANSWER_FOR).await;
-            if earned >= LESSON_PRACTICE_MS {
+            if finished {
+                if let Some(summary) = summary {
+                    yield Ok(Event::from(PatchElements::new(summary)));
+                }
                 yield Ok(Event::from(PatchSignals::new(json!({ "finished": true }).to_string())));
                 return;
             }
@@ -2056,6 +2122,15 @@ mod tests {
         let (_, events) = press_and_read(&db, signed_in("erin"), last).await;
         assert!(events.contains(r#""finished":true"#), "{events}");
         assert!(!events.contains(r#""question":3"#), "{events}");
+        // The recorded lesson's summary replaces the plain score, with a point on the
+        // chart for each of its 2 questions.
+        assert!(
+            events.contains(r#"datastar-patch-elements"#)
+                && events.contains(r#"<div id="lesson-summary">"#),
+            "{events}"
+        );
+        assert_eq!(events.matches("<circle").count(), 2, "{events}");
+        assert!(events.contains("<title>Question 2: "), "{events}");
         let stats = db::student_stats(&db, "erin", 0).await.unwrap();
         assert_eq!(stats.totals.questions, 2);
 
