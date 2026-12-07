@@ -8,6 +8,9 @@
     --accent: hsl(212 95% 65%);
     --error: hsl(0 85% 66%);
 }
+/* Set here as well as on the body, since the body's container query below stops its
+   background from filling the window below a short page. */
+html { background: var(--bg); }
 body {
     /* Lets content measure the page's width, less any scroll bar, in `cqw` units. */
     container-type: inline-size;
@@ -92,7 +95,26 @@ main {
 .note { color: var(--text-muted); }
 /* A student's practice statistics on the welcome page. */
 .stats { margin-top: 2.5rem; }
-.stats h2 { font-size: 1.25rem; font-weight: 600; }
+.stats .wide { margin-top: 1rem; }
+/* Buttons joined in a row, choosing which period of statistics is shown. */
+.period-picker {
+    display: inline-flex;
+    margin-bottom: 1.25rem;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    overflow: hidden;
+}
+.period-picker button {
+    padding: 0.45rem 1rem;
+    border: none;
+    border-radius: 0;
+}
+.period-picker button + button { border-left: 1px solid var(--border); }
+.period-picker button:hover { background: var(--border); }
+.period-picker button[aria-pressed="true"] {
+    color: var(--bg);
+    background: var(--accent);
+}
 .stat-tiles {
     display: grid;
     grid-template-columns: repeat(3, 1fr);

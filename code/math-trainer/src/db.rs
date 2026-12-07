@@ -280,8 +280,6 @@ pub struct Stats {
     pub sessions: i64,
     /// Distinct days, in the server's time zone, with at least one such session.
     pub days: i64,
-    /// Whole days since the student last answered a question; 0 is today.
-    pub days_since_last: Option<i64>,
     /// Totals for each lesson practiced, by lesson slug.
     pub lessons: Vec<(String, AnswerTotals)>,
 }
@@ -291,7 +289,6 @@ struct SessionTotals {
     practice_ms: i64,
     sessions: i64,
     days: i64,
-    days_since_last: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -312,31 +309,44 @@ macro_rules! answer_totals {
     };
 }
 
-/// A student's practice statistics, worked out from their recorded sessions and answers.
-pub async fn student_stats(db: &SqlitePool, student_id: &str) -> sqlx::Result<Stats> {
+/// The start of the day `days_ago` days before today, in the server's time zone, in Unix
+/// milliseconds. 0 is the start of today.
+pub async fn start_of_day(db: &SqlitePool, days_ago: u32) -> sqlx::Result<i64> {
+    // `date` gives the local date, and the 'utc' modifier reads its midnight as local time.
+    sqlx::query_scalar(
+        "SELECT CAST(strftime('%s', date('now', 'localtime', ?), 'utc') AS INTEGER) * 1000",
+    )
+    .bind(format!("-{days_ago} days"))
+    .fetch_one(db)
+    .await
+}
+
+/// A student's practice statistics over the sessions started at or after `since`, in
+/// Unix milliseconds, worked out from their recorded sessions and answers. A `since` of
+/// 0 covers all time.
+pub async fn student_stats(db: &SqlitePool, student_id: &str, since: i64) -> sqlx::Result<Stats> {
     let totals: AnswerTotals = sqlx::query_as(concat!(
         "SELECT ",
         answer_totals!(),
         " FROM answers a \
          JOIN practice_sessions s ON s.id = a.session_id \
-         WHERE s.student_id = ?"
+         WHERE s.student_id = ? AND s.started_at >= ?"
     ))
     .bind(student_id)
+    .bind(since)
     .fetch_one(db)
     .await?;
     let sessions: SessionTotals = sqlx::query_as(
         "SELECT \
              COALESCE(SUM(s.practice_ms), 0) AS practice_ms, \
              COUNT(s.id) AS sessions, \
-             COUNT(DISTINCT date(s.started_at / 1000, 'unixepoch', 'localtime')) AS days, \
-             CAST(julianday(date('now', 'localtime')) \
-                 - julianday(date(MAX(s.ended_at) / 1000, 'unixepoch', 'localtime')) \
-                 AS INTEGER) AS days_since_last \
+             COUNT(DISTINCT date(s.started_at / 1000, 'unixepoch', 'localtime')) AS days \
          FROM practice_sessions s \
-         WHERE s.student_id = ? \
+         WHERE s.student_id = ? AND s.started_at >= ? \
              AND EXISTS (SELECT 1 FROM answers a WHERE a.session_id = s.id)",
     )
     .bind(student_id)
+    .bind(since)
     .fetch_one(db)
     .await?;
     let lessons: Vec<LessonTotals> = sqlx::query_as(concat!(
@@ -344,10 +354,11 @@ pub async fn student_stats(db: &SqlitePool, student_id: &str) -> sqlx::Result<St
         answer_totals!(),
         " FROM answers a \
          JOIN practice_sessions s ON s.id = a.session_id \
-         WHERE s.student_id = ? \
+         WHERE s.student_id = ? AND s.started_at >= ? \
          GROUP BY s.lesson_slug"
     ))
     .bind(student_id)
+    .bind(since)
     .fetch_all(db)
     .await?;
     Ok(Stats {
@@ -355,12 +366,26 @@ pub async fn student_stats(db: &SqlitePool, student_id: &str) -> sqlx::Result<St
         practice_ms: sessions.practice_ms,
         sessions: sessions.sessions,
         days: sessions.days,
-        days_since_last: sessions.days_since_last,
         lessons: lessons
             .into_iter()
             .map(|lesson| (lesson.lesson_slug, lesson.totals))
             .collect(),
     })
+}
+
+/// Whole days, in the server's time zone, since the student last answered a question,
+/// over all time; 0 is today. None if they have never answered one.
+pub async fn days_since_practice(db: &SqlitePool, student_id: &str) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar(
+        "SELECT CAST(julianday(date('now', 'localtime')) \
+             - julianday(date(MAX(a.answered_at) / 1000, 'unixepoch', 'localtime')) \
+             AS INTEGER) \
+         FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
+         WHERE s.student_id = ?",
+    )
+    .bind(student_id)
+    .fetch_one(db)
+    .await
 }
 
 /// The current time in Unix milliseconds, as times are stored.
@@ -404,6 +429,9 @@ mod tests {
         assert!(students(&db).await.unwrap().is_empty());
         assert!(add_student(&db, GUEST_ID, "Guest").await.is_err());
     }
+
+    const HOUR: i64 = 60 * 60 * 1000;
+    const DAY: i64 = 24 * HOUR;
 
     fn asked(session_id: i64, question_number: u32, x: u8, y: u8) -> Asked<'static> {
         Asked {
@@ -462,7 +490,10 @@ mod tests {
         let db = open_in_memory().await.unwrap();
         add_student(&db, "erin", "Erin").await.unwrap();
         add_student(&db, "orion", "Orion").await.unwrap();
-        assert_eq!(student_stats(&db, "erin").await.unwrap(), Stats::default());
+        assert_eq!(
+            student_stats(&db, "erin", 0).await.unwrap(),
+            Stats::default()
+        );
 
         let times_7 = start_session(&db, "erin", "mul-times-7", now_ms())
             .await
@@ -517,7 +548,7 @@ mod tests {
         .await
         .unwrap();
 
-        let stats = student_stats(&db, "erin").await.unwrap();
+        let stats = student_stats(&db, "erin", 0).await.unwrap();
         assert_eq!(
             stats.totals,
             AnswerTotals {
@@ -529,7 +560,8 @@ mod tests {
         );
         assert_eq!(stats.sessions, 2);
         assert_eq!(stats.days, 1);
-        assert_eq!(stats.days_since_last, Some(0));
+        assert_eq!(days_since_practice(&db, "erin").await.unwrap(), Some(0));
+        assert_eq!(days_since_practice(&db, "loxley").await.unwrap(), None);
         // Each question's practice time counts once, even when its answer is resent.
         assert_eq!(stats.practice_ms, 6000);
         let mut lessons = stats.lessons;
@@ -557,6 +589,54 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn stats_cover_the_sessions_since_a_time() {
+        let db = open_in_memory().await.unwrap();
+        add_student(&db, "erin", "Erin").await.unwrap();
+        let today = start_of_day(&db, 0).await.unwrap();
+        let week = start_of_day(&db, 6).await.unwrap();
+        assert!(today <= now_ms() && now_ms() - today < DAY);
+        assert!(today - week >= 6 * DAY - HOUR && today - week <= 6 * DAY + HOUR);
+        // One lesson today, one 3 days ago, and one 10 days ago.
+        for (lesson, at) in [
+            ("mul-times-7", now_ms()),
+            ("mul-times-8", now_ms() - 3 * DAY),
+            ("mul-times-9", now_ms() - 10 * DAY),
+        ] {
+            let session = start_session(&db, "erin", lesson, at).await.unwrap();
+            record_answer(&db, &answered(asked(session, 1, 7, 8), 1000.0, false), at)
+                .await
+                .unwrap();
+        }
+        let questions = |since| {
+            let db = db.clone();
+            async move {
+                student_stats(&db, "erin", since)
+                    .await
+                    .unwrap()
+                    .totals
+                    .questions
+            }
+        };
+        assert_eq!(questions(today).await, 1);
+        assert_eq!(questions(week).await, 2);
+        assert_eq!(questions(0).await, 3);
+        // The last practice is found however long ago it was.
+        add_student(&db, "orion", "Orion").await.unwrap();
+        let long_ago = now_ms() - 70 * DAY;
+        let session = start_session(&db, "orion", "mul-times-7", long_ago)
+            .await
+            .unwrap();
+        record_answer(
+            &db,
+            &answered(asked(session, 1, 7, 8), 1000.0, false),
+            long_ago,
+        )
+        .await
+        .unwrap();
+        assert_eq!(days_since_practice(&db, "orion").await.unwrap(), Some(70));
     }
 
     #[tokio::test]

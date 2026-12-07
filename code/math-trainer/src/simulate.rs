@@ -249,13 +249,13 @@ mod tests {
             .unwrap();
         assert_eq!(simulated.questions, 30);
 
-        let stats = db::student_stats(&db, "erin").await.unwrap();
+        let stats = db::student_stats(&db, "erin", 0).await.unwrap();
         assert_eq!(stats.totals.questions, 30);
         assert_eq!(stats.totals.clean, i64::from(30 - simulated.mistakes));
         assert_eq!(stats.totals.points, i64::from(simulated.points));
         assert_eq!(stats.sessions, 1);
         assert_eq!(stats.days, 1);
-        assert_eq!(stats.days_since_last, Some(2));
+        assert_eq!(db::days_since_practice(&db, "erin").await.unwrap(), Some(2));
         // Answers to times 7 have at most 2 digits, so each credits at most 10 seconds.
         assert!(stats.practice_ms > 0 && stats.practice_ms <= 30 * 10_000);
         assert_eq!(stats.lessons.len(), 1);
@@ -270,9 +270,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(simulated.mistakes, 0);
-        let stats = db::student_stats(&db, "erin").await.unwrap();
+        let stats = db::student_stats(&db, "erin", 0).await.unwrap();
         assert_eq!(stats.totals.questions, 5);
-        assert_eq!(stats.days_since_last, Some(0));
+        assert_eq!(db::days_since_practice(&db, "erin").await.unwrap(), Some(0));
     }
 
     #[tokio::test]
@@ -298,7 +298,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(
-            db::student_stats(&db, "erin").await.unwrap(),
+            db::student_stats(&db, "erin", 0).await.unwrap(),
             db::Stats::default()
         );
     }

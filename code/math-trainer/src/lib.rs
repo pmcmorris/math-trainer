@@ -90,9 +90,12 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
     let students = db::students(&db).await?;
     let guest = Student::guest();
     let stats = match &student {
-        Some(student) if student.id != db::GUEST_ID => {
-            Some(db::student_stats(&db, &student.id).await?)
-        }
+        Some(student) if student.id != db::GUEST_ID => Some(Periods {
+            today: db::student_stats(&db, &student.id, db::start_of_day(&db, 0).await?).await?,
+            week: db::student_stats(&db, &student.id, db::start_of_day(&db, 6).await?).await?,
+            recent: db::student_stats(&db, &student.id, db::start_of_day(&db, 59).await?).await?,
+            days_since_last: db::days_since_practice(&db, &student.id).await?,
+        }),
         _ => None,
     };
     Ok(page(
@@ -134,16 +137,89 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
     ))
 }
 
-/// A student's practice statistics: totals in tiles, then a row for each lesson practiced.
-fn stats_view(stats: &db::Stats) -> Markup {
-    let totals = &stats.totals;
-    if totals.questions == 0 {
+/// A student's practice statistics over the periods shown on the welcome page.
+struct Periods {
+    today: db::Stats,
+    /// Today and the 6 days before it.
+    week: db::Stats,
+    /// Today and the 59 days before it.
+    recent: db::Stats,
+    /// Whole days since the student last practiced, over all time; 0 is today.
+    days_since_last: Option<i64>,
+}
+
+/// A student's practice statistics for today, the last 7 days or the last 60 days, with buttons
+/// to choose between them. Only the chosen period is shown; today to begin with.
+fn stats_view(periods: &Periods) -> Markup {
+    let Some(days_since_last) = periods.days_since_last else {
         return html! {
             section."stats" {
                 p."note" { "Your practice statistics will show here once you answer a question." }
             }
         };
+    };
+    let today = &periods.today;
+    let last_practiced = format!("Last practiced {}.", days_ago(days_since_last));
+    let not_today = format!("No practice yet today. {last_practiced}");
+    let not_week = format!("No practice in the last 7 days. {last_practiced}");
+    let not_recent = format!("No practice in the last 60 days. {last_practiced}");
+    // Each period's signal value, button label, statistics, last tile, and message
+    // when there is no practice in it.
+    let choices = [
+        (
+            "today",
+            "Today",
+            today,
+            ("Lessons", today.sessions),
+            not_today.as_str(),
+        ),
+        (
+            "week",
+            "Last 7 Days",
+            &periods.week,
+            ("Days practiced", periods.week.days),
+            not_week.as_str(),
+        ),
+        (
+            "recent",
+            "Last 60 Days",
+            &periods.recent,
+            ("Days practiced", periods.recent.days),
+            not_recent.as_str(),
+        ),
+    ];
+    html! {
+        // The chosen period is a local signal: choosing one needs no request.
+        div."stats" data-signals=r#"{"_period": "today"}"# {
+            div."period-picker" role="group" aria-label="Period" {
+                @for (period, label, ..) in &choices {
+                    button type="button"
+                        aria-pressed=(*period == "today")
+                        "data-attr:aria-pressed"=(format!("String($_period == '{period}')"))
+                        "data-on:click"=(format!("$_period = '{period}'"))
+                    { (label) }
+                }
+            }
+            @for (period, label, stats, count, empty) in &choices {
+                // Hidden until Datastar shows it, except today, so the page never shows
+                // more than one period while loading.
+                section."period"
+                    aria-label=(label)
+                    style=[(*period != "today").then_some("display: none")]
+                    data-show=(format!("$_period == '{period}'"))
+                {
+                    (period_view(stats, *count, empty))
+                }
+            }
+        }
     }
+}
+
+/// One period of a student's practice statistics: totals in tiles, with `count` as the
+/// last tile, then a row for each lesson practiced. A period without practice shows
+/// `empty` instead.
+fn period_view(stats: &db::Stats, count: (&str, i64), empty: &str) -> Markup {
+    let totals = &stats.totals;
     // Lessons in the order they are listed, then any no longer offered.
     let mut lessons: Vec<(&str, &db::AnswerTotals)> = stats
         .lessons
@@ -162,18 +238,16 @@ fn stats_view(stats: &db::Stats) -> Markup {
             .unwrap_or(usize::MAX)
     });
     html! {
-        section."stats" {
-            h2 { "Your Practice" }
+        @if totals.questions == 0 {
+            p."note" { (empty) }
+        } @else {
             dl."stat-tiles" {
                 div { dt { "Questions" } dd { (totals.questions) } }
                 div { dt { "Accuracy" } dd { (accuracy(totals)) } }
                 div { dt { "Average time" } dd { (mean_time(totals)) } }
                 div { dt { "Points" } dd { (totals.points) } }
                 div { dt { "Practice time" } dd { (practice_time(stats.practice_ms)) } }
-                div { dt { "Days practiced" } dd { (stats.days) } }
-            }
-            @if let Some(days) = stats.days_since_last {
-                p."note" { "Last practiced " (days_ago(days)) "." }
+                div { dt { (count.0) } dd { (count.1) } }
             }
             div."wide" {
                 table."lesson-stats" {
@@ -1516,7 +1590,7 @@ mod tests {
             assert_eq!(status, StatusCode::OK, "{answer}{key}");
         }
 
-        let stats = db::student_stats(&db, "erin").await.unwrap();
+        let stats = db::student_stats(&db, "erin", 0).await.unwrap();
         assert_eq!(
             stats.totals,
             db::AnswerTotals {
@@ -1530,7 +1604,19 @@ mod tests {
             .await
             .unwrap_or_else(|err| panic!("{:#}", err.0))
             .into_string();
-        assert!(page.contains("Your Practice"), "{page}");
+        for period in ["Today", "Last 7 Days", "Last 60 Days"] {
+            assert!(
+                page.contains(&format!(r#"aria-label="{period}""#)),
+                "{period}: {page}"
+            );
+        }
+        // Only today is shown until another period is chosen.
+        assert_eq!(
+            page.matches(r#"style="display: none" data-show="$_period"#)
+                .count(),
+            2,
+            "{page}"
+        );
         assert!(page.contains("Multiplication: times 7"), "{page}");
     }
 
@@ -1550,7 +1636,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(
-            db::student_stats(&db, "erin").await.unwrap(),
+            db::student_stats(&db, "erin", 0).await.unwrap(),
             db::Stats::default()
         );
     }
@@ -1570,7 +1656,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(
-            db::student_stats(&db, "erin").await.unwrap(),
+            db::student_stats(&db, "erin", 0).await.unwrap(),
             db::Stats::default()
         );
         let page = welcome(State(db), signed_in(db::GUEST_ID))
@@ -1602,7 +1688,7 @@ mod tests {
         let mut last = key_press(session, "5", "6", false);
         last.0.elapsed = 60_000.0;
         assert_eq!(press(&db, signed_in("erin"), last).await, StatusCode::OK);
-        let stats = db::student_stats(&db, "erin").await.unwrap();
+        let stats = db::student_stats(&db, "erin", 0).await.unwrap();
         assert_eq!(stats.practice_ms, 10_000);
         assert_eq!(stats.totals.mean_ms, Some(60_000.0));
     }
