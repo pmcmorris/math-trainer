@@ -119,6 +119,235 @@ pub async fn add_student(db: &SqlitePool, id: &str, name: &str) -> anyhow::Resul
     }
 }
 
+/// Starts a practice session for a student on a lesson, returning its id.
+pub async fn start_session(
+    db: &SqlitePool,
+    student_id: &str,
+    lesson_slug: &str,
+) -> sqlx::Result<i64> {
+    let now = now_ms();
+    sqlx::query_scalar(
+        "INSERT INTO practice_sessions (student_id, lesson_slug, started_at, ended_at) \
+         VALUES (?, ?, ?, ?) RETURNING id",
+    )
+    .bind(student_id)
+    .bind(lesson_slug)
+    .bind(now)
+    .bind(now)
+    .fetch_one(db)
+    .await
+}
+
+/// Whether a practice session exists and is the given student's, on the given lesson.
+pub async fn owns_session(
+    db: &SqlitePool,
+    session_id: i64,
+    student_id: &str,
+    lesson_slug: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM practice_sessions \
+         WHERE id = ? AND student_id = ? AND lesson_slug = ?)",
+    )
+    .bind(session_id)
+    .bind(student_id)
+    .bind(lesson_slug)
+    .fetch_one(db)
+    .await
+}
+
+/// A question asked in a practice session.
+pub struct Asked<'a> {
+    pub session_id: i64,
+    /// Number of the question within the session, counting from 1.
+    pub question_number: u32,
+    /// The op's ASCII value: `+`, `-`, `*` or `/`.
+    pub op: &'a str,
+    pub x: u8,
+    pub y: u8,
+}
+
+/// A question answered in full.
+pub struct Answered<'a> {
+    pub question: Asked<'a>,
+    pub answer: u8,
+    /// Milliseconds from the question appearing to its last digit.
+    pub elapsed_ms: f64,
+    /// Whether any wrong key was pressed for the question.
+    pub mistake: bool,
+    pub points: u32,
+}
+
+/// Records an answered question and extends its session to now. A question that is
+/// already recorded for the session, such as from a resent request, is not recorded again.
+pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>) -> sqlx::Result<()> {
+    let Answered {
+        question: asked,
+        answer,
+        elapsed_ms,
+        mistake,
+        points,
+    } = answered;
+    let now = now_ms();
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        "INSERT INTO answers \
+         (session_id, question_number, op, x, y, answer, elapsed_ms, mistake, points, answered_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT (session_id, question_number) DO NOTHING",
+    )
+    .bind(asked.session_id)
+    .bind(asked.question_number)
+    .bind(asked.op)
+    .bind(asked.x)
+    .bind(asked.y)
+    .bind(answer)
+    .bind(elapsed_ms)
+    .bind(mistake)
+    .bind(points)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE practice_sessions SET ended_at = MAX(ended_at, ?) WHERE id = ?")
+        .bind(now)
+        .bind(asked.session_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
+}
+
+/// Records a wrong key pressed while answering a question.
+pub async fn record_wrong_key(
+    db: &SqlitePool,
+    asked: &Asked<'_>,
+    typed: &str,
+    key: &str,
+    elapsed_ms: f64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO wrong_keys \
+         (session_id, question_number, op, x, y, typed, key, elapsed_ms, pressed_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(asked.session_id)
+    .bind(asked.question_number)
+    .bind(asked.op)
+    .bind(asked.x)
+    .bind(asked.y)
+    .bind(typed)
+    .bind(key)
+    .bind(elapsed_ms)
+    .bind(now_ms())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Totals over a set of answered questions.
+#[derive(Debug, Default, PartialEq, sqlx::FromRow)]
+pub struct AnswerTotals {
+    /// Questions answered in full.
+    pub questions: i64,
+    /// Questions answered without any wrong key.
+    pub clean: i64,
+    pub points: i64,
+    /// Mean milliseconds per question, if any were answered.
+    pub mean_ms: Option<f64>,
+}
+
+/// A student's practice, over all time.
+#[derive(Debug, Default, PartialEq)]
+pub struct Stats {
+    pub totals: AnswerTotals,
+    /// Milliseconds from the start of each session to its last answer, added up.
+    pub practice_ms: i64,
+    /// Sessions in which at least one question was answered.
+    pub sessions: i64,
+    /// Distinct days, in the server's time zone, with at least one such session.
+    pub days: i64,
+    /// Whole days since the student last answered a question; 0 is today.
+    pub days_since_last: Option<i64>,
+    /// Totals for each lesson practiced, by lesson slug.
+    pub lessons: Vec<(String, AnswerTotals)>,
+}
+
+#[derive(sqlx::FromRow)]
+struct SessionTotals {
+    practice_ms: i64,
+    sessions: i64,
+    days: i64,
+    days_since_last: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct LessonTotals {
+    lesson_slug: String,
+    #[sqlx(flatten)]
+    totals: AnswerTotals,
+}
+
+/// Columns of `AnswerTotals`, over the rows of `answers a`. A macro rather than a
+/// constant, so queries built from it with `concat!` stay static strings, as sqlx requires.
+macro_rules! answer_totals {
+    () => {
+        "COUNT(a.id) AS questions, \
+         COALESCE(SUM(a.mistake = 0), 0) AS clean, \
+         COALESCE(SUM(a.points), 0) AS points, \
+         AVG(a.elapsed_ms) AS mean_ms"
+    };
+}
+
+/// A student's practice statistics, worked out from their recorded sessions and answers.
+pub async fn student_stats(db: &SqlitePool, student_id: &str) -> sqlx::Result<Stats> {
+    let totals: AnswerTotals = sqlx::query_as(concat!(
+        "SELECT ",
+        answer_totals!(),
+        " FROM answers a \
+         JOIN practice_sessions s ON s.id = a.session_id \
+         WHERE s.student_id = ?"
+    ))
+    .bind(student_id)
+    .fetch_one(db)
+    .await?;
+    let sessions: SessionTotals = sqlx::query_as(
+        "SELECT \
+             COALESCE(SUM(s.ended_at - s.started_at), 0) AS practice_ms, \
+             COUNT(s.id) AS sessions, \
+             COUNT(DISTINCT date(s.started_at / 1000, 'unixepoch', 'localtime')) AS days, \
+             CAST(julianday(date('now', 'localtime')) \
+                 - julianday(date(MAX(s.ended_at) / 1000, 'unixepoch', 'localtime')) \
+                 AS INTEGER) AS days_since_last \
+         FROM practice_sessions s \
+         WHERE s.student_id = ? \
+             AND EXISTS (SELECT 1 FROM answers a WHERE a.session_id = s.id)",
+    )
+    .bind(student_id)
+    .fetch_one(db)
+    .await?;
+    let lessons: Vec<LessonTotals> = sqlx::query_as(concat!(
+        "SELECT s.lesson_slug, ",
+        answer_totals!(),
+        " FROM answers a \
+         JOIN practice_sessions s ON s.id = a.session_id \
+         WHERE s.student_id = ? \
+         GROUP BY s.lesson_slug"
+    ))
+    .bind(student_id)
+    .fetch_all(db)
+    .await?;
+    Ok(Stats {
+        totals,
+        practice_ms: sessions.practice_ms,
+        sessions: sessions.sessions,
+        days: sessions.days,
+        days_since_last: sessions.days_since_last,
+        lessons: lessons
+            .into_iter()
+            .map(|lesson| (lesson.lesson_slug, lesson.totals))
+            .collect(),
+    })
+}
+
 /// The current time in Unix milliseconds, as times are stored.
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -159,6 +388,128 @@ mod tests {
         );
         assert!(students(&db).await.unwrap().is_empty());
         assert!(add_student(&db, GUEST_ID, "Guest").await.is_err());
+    }
+
+    fn asked(session_id: i64, question_number: u32, x: u8, y: u8) -> Asked<'static> {
+        Asked {
+            session_id,
+            question_number,
+            op: "*",
+            x,
+            y,
+        }
+    }
+
+    fn answered(asked: Asked<'static>, elapsed_ms: f64, mistake: bool) -> Answered<'static> {
+        let answer = asked.x * asked.y;
+        Answered {
+            question: asked,
+            answer,
+            elapsed_ms,
+            mistake,
+            points: if mistake { 0 } else { 4 },
+        }
+    }
+
+    #[tokio::test]
+    async fn sessions_belong_to_their_student_and_lesson() {
+        let db = open_in_memory().await.unwrap();
+        add_student(&db, "erin", "Erin").await.unwrap();
+        add_student(&db, "orion", "Orion").await.unwrap();
+        let session = start_session(&db, "erin", "mul-times-7").await.unwrap();
+        assert!(
+            owns_session(&db, session, "erin", "mul-times-7")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !owns_session(&db, session, "orion", "mul-times-7")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !owns_session(&db, session, "erin", "mul-times-8")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !owns_session(&db, session + 1, "erin", "mul-times-7")
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn stats_add_up_a_students_answers() {
+        let db = open_in_memory().await.unwrap();
+        add_student(&db, "erin", "Erin").await.unwrap();
+        add_student(&db, "orion", "Orion").await.unwrap();
+        assert_eq!(student_stats(&db, "erin").await.unwrap(), Stats::default());
+
+        let times_7 = start_session(&db, "erin", "mul-times-7").await.unwrap();
+        record_answer(&db, &answered(asked(times_7, 1, 7, 8), 1000.0, false))
+            .await
+            .unwrap();
+        record_wrong_key(&db, &asked(times_7, 2, 7, 6), "", "4", 800.0)
+            .await
+            .unwrap();
+        record_answer(&db, &answered(asked(times_7, 2, 7, 6), 2000.0, true))
+            .await
+            .unwrap();
+        // A resent answer is not counted twice.
+        record_answer(&db, &answered(asked(times_7, 2, 7, 6), 2000.0, true))
+            .await
+            .unwrap();
+        let times_8 = start_session(&db, "erin", "mul-times-8").await.unwrap();
+        record_answer(&db, &answered(asked(times_8, 1, 8, 8), 3000.0, false))
+            .await
+            .unwrap();
+        // Sessions without answers, and other students' answers, are left out.
+        start_session(&db, "erin", "mul-times-9").await.unwrap();
+        let other = start_session(&db, "orion", "mul-times-7").await.unwrap();
+        record_answer(&db, &answered(asked(other, 1, 7, 8), 500.0, false))
+            .await
+            .unwrap();
+
+        let stats = student_stats(&db, "erin").await.unwrap();
+        assert_eq!(
+            stats.totals,
+            AnswerTotals {
+                questions: 3,
+                clean: 2,
+                points: 8,
+                mean_ms: Some(2000.0)
+            }
+        );
+        assert_eq!(stats.sessions, 2);
+        assert_eq!(stats.days, 1);
+        assert_eq!(stats.days_since_last, Some(0));
+        assert!(stats.practice_ms >= 0);
+        let mut lessons = stats.lessons;
+        lessons.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            lessons,
+            [
+                (
+                    "mul-times-7".to_string(),
+                    AnswerTotals {
+                        questions: 2,
+                        clean: 1,
+                        points: 4,
+                        mean_ms: Some(1500.0)
+                    }
+                ),
+                (
+                    "mul-times-8".to_string(),
+                    AnswerTotals {
+                        questions: 1,
+                        clean: 1,
+                        points: 4,
+                        mean_ms: Some(3000.0)
+                    }
+                ),
+            ]
+        );
     }
 
     #[tokio::test]

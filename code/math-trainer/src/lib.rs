@@ -87,6 +87,12 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
     let student = current_student(&db, &jar).await?;
     let students = db::students(&db).await?;
     let guest = Student::guest();
+    let stats = match &student {
+        Some(student) if student.id != db::GUEST_ID => {
+            Some(db::student_stats(&db, &student.id).await?)
+        }
+        _ => None,
+    };
     Ok(page(
         Layout {
             root: "./",
@@ -101,6 +107,10 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
                 @if let Some(student) = &student {
                     p { "Welcome back, " (student.name) "!" }
                     p { a href="lessons" { "Go to lessons" } }
+                    @match &stats {
+                        Some(stats) => (stats_view(stats)),
+                        None => p."note" { "Practice as a guest isn't recorded." },
+                    }
                 } @else {
                     p { "Who is practicing today?" }
                     form."choices" method="post" action="./" {
@@ -120,6 +130,111 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
             }
         },
     ))
+}
+
+/// A student's practice statistics: totals in tiles, then a row for each lesson practiced.
+fn stats_view(stats: &db::Stats) -> Markup {
+    let totals = &stats.totals;
+    if totals.questions == 0 {
+        return html! {
+            section."stats" {
+                p."note" { "Your practice statistics will show here once you answer a question." }
+            }
+        };
+    }
+    // Lessons in the order they are listed, then any no longer offered.
+    let mut lessons: Vec<(&str, &db::AnswerTotals)> = stats
+        .lessons
+        .iter()
+        .map(|(slug, totals)| {
+            (
+                find_lesson(slug).map_or(slug.as_str(), |lesson| lesson.name),
+                totals,
+            )
+        })
+        .collect();
+    lessons.sort_by_key(|(name, _)| {
+        ALL_LESSONS
+            .iter()
+            .position(|lesson| lesson.name == *name)
+            .unwrap_or(usize::MAX)
+    });
+    html! {
+        section."stats" {
+            h2 { "Your Practice" }
+            dl."stat-tiles" {
+                div { dt { "Questions" } dd { (totals.questions) } }
+                div { dt { "Accuracy" } dd { (accuracy(totals)) } }
+                div { dt { "Average time" } dd { (mean_time(totals)) } }
+                div { dt { "Points" } dd { (totals.points) } }
+                div { dt { "Practice time" } dd { (practice_time(stats.practice_ms)) } }
+                div { dt { "Days practiced" } dd { (stats.days) } }
+            }
+            @if let Some(days) = stats.days_since_last {
+                p."note" { "Last practiced " (days_ago(days)) "." }
+            }
+            div."table-scroll" {
+                table."lesson-stats" {
+                    thead {
+                        tr {
+                            th scope="col" { "Lesson" }
+                            th scope="col" { "Questions" }
+                            th scope="col" { "Accuracy" }
+                            th scope="col" { "Average time" }
+                            th scope="col" { "Points" }
+                        }
+                    }
+                    tbody {
+                        @for (name, totals) in lessons {
+                            tr {
+                                th scope="row" { (name) }
+                                td { (totals.questions) }
+                                td { (accuracy(totals)) }
+                                td { (mean_time(totals)) }
+                                td { (totals.points) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The share of questions answered without a wrong key, as a whole percentage.
+fn accuracy(totals: &db::AnswerTotals) -> String {
+    if totals.questions == 0 {
+        return "–".to_string();
+    }
+    let percent = (totals.clean as f64 * 100.0 / totals.questions as f64).round();
+    format!("{percent}%")
+}
+
+/// The mean time to answer a question, in seconds to one decimal place.
+fn mean_time(totals: &db::AnswerTotals) -> String {
+    totals
+        .mean_ms
+        .map_or("–".to_string(), |ms| format!("{:.1} s", ms / 1000.0))
+}
+
+/// A length of practice in hours and minutes, or seconds when under a minute.
+fn practice_time(ms: i64) -> String {
+    let seconds = ms / 1000;
+    let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
+    match (hours, minutes) {
+        (0, 0) => format!("{seconds} s"),
+        (0, _) => format!("{minutes} min"),
+        _ => format!("{hours} h {minutes} min"),
+    }
+}
+
+/// How long ago a day was, in words.
+fn days_ago(days: i64) -> String {
+    match days {
+        ..=0 => "today".to_string(),
+        1 => "yesterday".to_string(),
+        _ => format!("{days} days ago"),
+    }
 }
 
 #[derive(Deserialize)]
@@ -856,11 +971,19 @@ async fn lesson(
         // One level below the welcome page.
         return Ok(Redirect::to("../").into_response());
     };
+    // Each visit is a practice session. The guest's practice is not recorded.
+    let session = if student.id == db::GUEST_ID {
+        None
+    } else {
+        Some(db::start_session(&db, &student.id, lesson.slug).await?)
+    };
     let Question { op, x, y } = lesson.random_question();
     let digits = lesson
         .answer(op, x, y)
         .map_or(1, |answer| answer.to_string().len());
     let signals = json!({
+        // The practice session that answers are recorded in, or null when not recorded.
+        "session": session,
         "op": op,
         "x": x,
         "y": y,
@@ -885,7 +1008,7 @@ async fn lesson(
     // which covers the time a correct answer or a wrong key is shown. The URL is relative to this page.
     let on_keydown = format!(
         "$sending || @post('{}/key', {{payload: {{\
-        question: $question, op: $op, x: $x, y: $y, answer: $answer, \
+        session: $session, question: $question, op: $op, x: $x, y: $y, answer: $answer, \
         mistake: $mistake, score: $score, \
         elapsed: performance.now() - $askedAt, \
         key: evt.key, code: evt.code, \
@@ -961,6 +1084,8 @@ async fn lesson(
 #[derive(Deserialize)]
 #[allow(dead_code)] // The key details beyond `key` are received but not used yet.
 struct KeyPress {
+    /// The practice session to record in, or none when practice is not recorded.
+    session: Option<i64>,
     // Question state
     op: Op,
     x: u8,
@@ -990,6 +1115,7 @@ struct KeyPress {
 /// briefly with the points it earned, then a new question is sent. Any other printable
 /// character is shown briefly in red in the next answer box, then cleared, and forfeits
 /// the points for the question. Keys that aren't printable characters are ignored.
+/// Completed answers and wrong keys are recorded in the page's practice session.
 async fn lesson_key(
     State(db): State<SqlitePool>,
     jar: CookieJar,
@@ -999,9 +1125,9 @@ async fn lesson_key(
     let Some(lesson) = find_lesson(&slug) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    if current_student(&db, &jar).await?.is_none() {
+    let Some(student) = current_student(&db, &jar).await? else {
         return Ok(StatusCode::FORBIDDEN.into_response());
-    }
+    };
     let Some(answer) = lesson.answer(state.op, state.x, state.y) else {
         return Ok((StatusCode::BAD_REQUEST, "invalid question").into_response());
     };
@@ -1015,18 +1141,55 @@ async fn lesson_key(
     if !state.elapsed.is_finite() || state.elapsed < 0.0 {
         return Ok((StatusCode::BAD_REQUEST, "invalid elapsed time").into_response());
     }
+    // A session is only recorded in by the student it belongs to, for its own lesson.
+    // The guest's practice is never recorded.
+    let session = match state.session {
+        Some(id) if student.id != db::GUEST_ID => {
+            if !db::owns_session(&db, id, &student.id, lesson.slug).await? {
+                return Ok(StatusCode::FORBIDDEN.into_response());
+            }
+            Some(id)
+        }
+        _ => None,
+    };
     let correct = state.key == next.to_string();
     let printable = is_printable(&state.key);
+    let typed = format!("{}{next}", state.answer);
+    let complete = correct && typed.len() == expected.len();
+    let points = if state.mistake {
+        0
+    } else {
+        points_for(state.elapsed, expected.len())
+    };
+    if let Some(session_id) = session {
+        let asked = db::Asked {
+            session_id,
+            question_number: state.question,
+            op: state.op.signal(),
+            x: state.x,
+            y: state.y,
+        };
+        if complete {
+            let answered = db::Answered {
+                question: asked,
+                answer,
+                elapsed_ms: state.elapsed,
+                mistake: state.mistake,
+                points,
+            };
+            db::record_answer(&db, &answered).await?;
+        } else if !correct && printable {
+            db::record_wrong_key(&db, &asked, &state.answer, &state.key, state.elapsed).await?;
+        }
+    }
     Ok(Sse::new(async_stream::stream! {
         if correct {
-            let typed = format!("{}{next}", state.answer);
-            if typed.len() < expected.len() {
+            if !complete {
                 yield Ok::<_, Infallible>(Event::from(PatchSignals::new(
                     json!({ "answer": typed }).to_string(),
                 )));
                 return;
             }
-            let points = if state.mistake { 0 } else { points_for(state.elapsed, expected.len()) };
             yield Ok(Event::from(PatchSignals::new(
                 json!({
                     "answer": typed,
@@ -1227,6 +1390,152 @@ mod tests {
                 .unwrap_or_else(|err| panic!("{id}: {:#}", err.0));
             assert_eq!(response.status(), expected, "{id}");
         }
+    }
+
+    /// A key press answering `7 × 8` in a `mul-times-7` practice session.
+    fn key_press(
+        session: Option<i64>,
+        answer: &str,
+        key: &str,
+        mistake: bool,
+    ) -> ReadSignals<KeyPress> {
+        ReadSignals(KeyPress {
+            session,
+            op: Op::Multiply,
+            x: 7,
+            y: 8,
+            question: 1,
+            answer: answer.to_string(),
+            mistake,
+            score: 0,
+            elapsed: 1200.0,
+            key: key.to_string(),
+            code: String::new(),
+            shift: false,
+            ctrl: false,
+            alt: false,
+            meta: false,
+            repeat: false,
+        })
+    }
+
+    fn signed_in(id: &str) -> CookieJar {
+        CookieJar::new().add(Cookie::new(STUDENT_COOKIE, id.to_string()))
+    }
+
+    async fn press(db: &SqlitePool, jar: CookieJar, signals: ReadSignals<KeyPress>) -> StatusCode {
+        lesson_key(
+            State(db.clone()),
+            jar,
+            Path("mul-times-7".to_string()),
+            signals,
+        )
+        .await
+        .unwrap_or_else(|err| panic!("{:#}", err.0))
+        .status()
+    }
+
+    #[tokio::test]
+    async fn lesson_answers_are_recorded_and_shown_on_the_welcome_page() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let response = lesson(
+            State(db.clone()),
+            signed_in("erin"),
+            Path("mul-times-7".to_string()),
+        )
+        .await
+        .unwrap_or_else(|err| panic!("{:#}", err.0));
+        assert_eq!(response.status(), StatusCode::OK);
+        let session = Some(1);
+
+        // A wrong key, then 5 and 6 for 56.
+        for (answer, key, mistake) in [("", "4", false), ("", "5", true), ("5", "6", true)] {
+            let status = press(
+                &db,
+                signed_in("erin"),
+                key_press(session, answer, key, mistake),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{answer}{key}");
+        }
+
+        let stats = db::student_stats(&db, "erin").await.unwrap();
+        assert_eq!(
+            stats.totals,
+            db::AnswerTotals {
+                questions: 1,
+                clean: 0,
+                points: 0,
+                mean_ms: Some(1200.0)
+            }
+        );
+        let page = welcome(State(db), signed_in("erin"))
+            .await
+            .unwrap_or_else(|err| panic!("{:#}", err.0))
+            .into_string();
+        assert!(page.contains("Your Practice"), "{page}");
+        assert!(page.contains("Multiplication: times 7"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn students_cannot_record_in_another_students_session() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        db::add_student(&db, "orion", "Orion").await.unwrap();
+        let session = db::start_session(&db, "erin", "mul-times-7").await.unwrap();
+        let status = press(
+            &db,
+            signed_in("orion"),
+            key_press(Some(session), "5", "6", false),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            db::student_stats(&db, "erin").await.unwrap(),
+            db::Stats::default()
+        );
+    }
+
+    #[tokio::test]
+    async fn guest_practice_is_not_recorded() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let session = db::start_session(&db, "erin", "mul-times-7").await.unwrap();
+        let status = press(
+            &db,
+            signed_in(db::GUEST_ID),
+            key_press(Some(session), "5", "6", false),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            db::student_stats(&db, "erin").await.unwrap(),
+            db::Stats::default()
+        );
+        let page = welcome(State(db), signed_in(db::GUEST_ID))
+            .await
+            .unwrap_or_else(|err| panic!("{:#}", err.0))
+            .into_string();
+        assert!(page.contains("isn't recorded"), "{page}");
+    }
+
+    #[test]
+    fn statistics_are_formatted_for_reading() {
+        assert_eq!(practice_time(45_000), "45 s");
+        assert_eq!(practice_time(12 * 60_000 + 30_000), "12 min");
+        assert_eq!(practice_time(65 * 60_000), "1 h 5 min");
+        assert_eq!(days_ago(0), "today");
+        assert_eq!(days_ago(1), "yesterday");
+        assert_eq!(days_ago(3), "3 days ago");
+        let totals = db::AnswerTotals {
+            questions: 3,
+            clean: 2,
+            points: 9,
+            mean_ms: Some(1234.0),
+        };
+        assert_eq!(accuracy(&totals), "67%");
+        assert_eq!(mean_time(&totals), "1.2 s");
     }
 
     #[tokio::test]
