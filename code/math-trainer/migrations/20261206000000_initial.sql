@@ -1,0 +1,72 @@
+-- Initial schema: students, their practice sessions, and every answer and wrong key
+-- they produce. Statistics such as accuracy, speed, and practice time are derived
+-- from these rows rather than stored.
+--
+-- Conventions:
+-- - Times are INTEGER Unix milliseconds (UTC).
+-- - Lessons are defined in code, so they are referenced by slug, not by foreign key.
+-- - Ops use the same ASCII values as the `Op` serde names: + - * /
+
+-- Registered students. The guest is not stored; guest practice is not recorded.
+CREATE TABLE students (
+    -- Stable id used in the student cookie, such as `erin`.
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+) STRICT;
+
+-- One visit to a lesson page, from loading it until the last answer given on it.
+CREATE TABLE practice_sessions (
+    id INTEGER PRIMARY KEY,
+    student_id TEXT NOT NULL REFERENCES students (id) ON DELETE CASCADE,
+    lesson_slug TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    -- Moved forward with every answer, so practice time is `ended_at - started_at`.
+    ended_at INTEGER NOT NULL,
+    CHECK (ended_at >= started_at)
+) STRICT;
+
+CREATE INDEX practice_sessions_student_started
+    ON practice_sessions (student_id, started_at);
+
+-- A question answered in full. Recorded when its last digit is typed.
+CREATE TABLE answers (
+    id INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL REFERENCES practice_sessions (id) ON DELETE CASCADE,
+    -- Number of the question within the session, counting from 1.
+    question_number INTEGER NOT NULL CHECK (question_number >= 1),
+    op TEXT NOT NULL CHECK (op IN ('+', '-', '*', '/')),
+    x INTEGER NOT NULL,
+    y INTEGER NOT NULL,
+    answer INTEGER NOT NULL,
+    -- Milliseconds from the question appearing to its last digit, measured by the browser.
+    elapsed_ms REAL NOT NULL CHECK (elapsed_ms >= 0),
+    -- Whether any wrong key was pressed for this question.
+    mistake INTEGER NOT NULL CHECK (mistake IN (0, 1)),
+    points INTEGER NOT NULL CHECK (points >= 0),
+    answered_at INTEGER NOT NULL,
+    UNIQUE (session_id, question_number)
+) STRICT;
+
+-- Supports per-fact statistics, such as speed and accuracy on 7 × 8.
+CREATE INDEX answers_fact ON answers (op, x, y);
+
+-- A wrong printable key pressed while answering a question. Kept separately from
+-- answers because it can happen several times per question, and because questions
+-- that are abandoned before completion still have wrong keys worth knowing about.
+CREATE TABLE wrong_keys (
+    id INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL REFERENCES practice_sessions (id) ON DELETE CASCADE,
+    question_number INTEGER NOT NULL CHECK (question_number >= 1),
+    op TEXT NOT NULL CHECK (op IN ('+', '-', '*', '/')),
+    x INTEGER NOT NULL,
+    y INTEGER NOT NULL,
+    -- The correct digits typed before the wrong key, in typing order.
+    typed TEXT NOT NULL,
+    -- The key that was pressed instead of the expected digit.
+    key TEXT NOT NULL,
+    elapsed_ms REAL NOT NULL CHECK (elapsed_ms >= 0),
+    pressed_at INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX wrong_keys_session_question ON wrong_keys (session_id, question_number);

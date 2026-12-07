@@ -1,3 +1,5 @@
+mod db;
+
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::ops::RangeInclusive;
@@ -5,7 +7,7 @@ use std::time::Duration;
 
 use axum::{
     Form, Router,
-    extract::Path,
+    extract::{Path, State},
     http::{StatusCode, header},
     response::{IntoResponse, Redirect, Response, Sse, sse::Event},
     routing::{get, post},
@@ -15,52 +17,33 @@ use datastar::{axum::ReadSignals, prelude::PatchSignals};
 use maud::{DOCTYPE, Markup, html};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sqlx::SqlitePool;
+
+use db::Student;
+pub use db::{add_student, open as open_database};
 
 /// Name of the cookie that identifies the current student.
 const STUDENT_COOKIE: &str = "student-id";
 
-/// A student that can be selected on the welcome page.
-struct Student {
-    id: &'static str,
-    name: &'static str,
+/// An error that ends a request with a 500 response. The details are logged rather
+/// than sent to the browser.
+struct AppError(anyhow::Error);
+
+impl<E: Into<anyhow::Error>> From<E> for AppError {
+    fn from(err: E) -> Self {
+        AppError(err.into())
+    }
 }
 
-/// The registered students available for selection. Hardcoded until students are stored.
-const STUDENTS: &[Student] = &[
-    Student {
-        id: "patrick",
-        name: "Patrick",
-    },
-    Student {
-        id: "erin",
-        name: "Erin",
-    },
-    Student {
-        id: "orion",
-        name: "Orion",
-    },
-    Student {
-        id: "loxley",
-        name: "Loxley",
-    },
-];
-
-/// Stands in for a student when practicing without a registered student.
-const GUEST: Student = Student {
-    id: "guest",
-    name: "Guest",
-};
-
-/// Finds a registered student, or the guest, by id.
-fn find_student(id: &str) -> Option<&'static Student> {
-    STUDENTS
-        .iter()
-        .chain(std::iter::once(&GUEST))
-        .find(|student| student.id == id)
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        tracing::error!("request failed: {:#}", self.0);
+        (StatusCode::INTERNAL_SERVER_ERROR, "something went wrong").into_response()
+    }
 }
 
-/// Builds the service router.
-pub fn router() -> Router {
+/// Builds the service router, storing data in the given database.
+pub fn router(db: SqlitePool) -> Router {
     Router::new()
         .route("/", get(welcome).post(select_student))
         .route("/profile", get(profile))
@@ -71,6 +54,7 @@ pub fn router() -> Router {
         .route("/assets/datastar.js", get(datastar_js))
         .route("/assets/style-question.css", get(style_question_css))
         .route("/assets/style-site.css", get(style_site_css))
+        .with_state(db)
 }
 
 /// The bundled Datastar client.
@@ -99,22 +83,22 @@ async fn style_site_css() -> impl IntoResponse {
 
 /// Welcome page. Welcomes back the current student, or lists the students to choose from
 /// when no one is signed in.
-async fn welcome(jar: CookieJar) -> Markup {
-    let student = current_student(&jar);
-    let mut students: Vec<&Student> = STUDENTS.iter().collect();
-    students.sort_by_key(|student| student.name);
-    page(
+async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup, AppError> {
+    let student = current_student(&db, &jar).await?;
+    let students = db::students(&db).await?;
+    let guest = Student::guest();
+    Ok(page(
         Layout {
             root: "./",
             title: "Math Trainer",
             crumbs: vec![HOME],
-            student,
+            student: student.clone(),
             ..Layout::default()
         },
         html! {
             div."welcome" {
                 h1 { "Welcome to Math Trainer" }
-                @if let Some(student) = student {
+                @if let Some(student) = &student {
                     p { "Welcome back, " (student.name) "!" }
                     p { a href="lessons" { "Go to lessons" } }
                 } @else {
@@ -129,13 +113,13 @@ async fn welcome(jar: CookieJar) -> Markup {
                         }
                         // Not a registered student, so always last and set apart.
                         div."guest" {
-                            button type="submit" name="student" value=(GUEST.id) { (GUEST.name) }
+                            button type="submit" name="student" value=(guest.id) { (guest.name) }
                         }
                     }
                 }
             }
         },
-    )
+    ))
 }
 
 #[derive(Deserialize)]
@@ -145,9 +129,13 @@ struct SelectStudent {
 
 /// Records the selected student in a cookie and returns to the welcome page,
 /// which then welcomes them back.
-async fn select_student(jar: CookieJar, Form(form): Form<SelectStudent>) -> Response {
-    let Some(student) = find_student(&form.student) else {
-        return (StatusCode::BAD_REQUEST, "unknown student").into_response();
+async fn select_student(
+    State(db): State<SqlitePool>,
+    jar: CookieJar,
+    Form(form): Form<SelectStudent>,
+) -> Result<Response, AppError> {
+    let Some(student) = db::find_student(&db, &form.student).await? else {
+        return Ok((StatusCode::BAD_REQUEST, "unknown student").into_response());
     };
     // The jar percent-encodes the value, so any student id is safe to store.
     // No Path attribute: the cookie defaults to the welcome page's directory,
@@ -155,7 +143,7 @@ async fn select_student(jar: CookieJar, Form(form): Form<SelectStudent>) -> Resp
     let cookie = Cookie::build((STUDENT_COOKIE, student.id))
         .http_only(true)
         .same_site(SameSite::Lax);
-    (jar.add(cookie), Redirect::to("./")).into_response()
+    Ok((jar.add(cookie), Redirect::to("./")).into_response())
 }
 
 /// Signs the current student out and returns to the welcome page.
@@ -165,16 +153,16 @@ async fn sign_out(jar: CookieJar) -> Response {
 }
 
 /// Profile page showing the current student's details. Stub until there are more details.
-async fn profile(jar: CookieJar) -> Response {
-    let Some(student) = current_student(&jar) else {
-        return Redirect::to("./").into_response();
+async fn profile(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Response, AppError> {
+    let Some(student) = current_student(&db, &jar).await? else {
+        return Ok(Redirect::to("./").into_response());
     };
-    page(
+    Ok(page(
         Layout {
             root: "./",
             title: "Profile",
             crumbs: vec![HOME, PROFILE],
-            student: Some(student),
+            student: Some(student.clone()),
             ..Layout::default()
         },
         html! {
@@ -187,15 +175,15 @@ async fn profile(jar: CookieJar) -> Response {
             }
         },
     )
-    .into_response()
+    .into_response())
 }
 
 /// Lessons landing page, listing the lessons to choose from.
-async fn lessons(jar: CookieJar) -> Response {
-    let Some(student) = current_student(&jar) else {
-        return Redirect::to("./").into_response();
+async fn lessons(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Response, AppError> {
+    let Some(student) = current_student(&db, &jar).await? else {
+        return Ok(Redirect::to("./").into_response());
     };
-    page(
+    Ok(page(
         Layout {
             root: "./",
             title: "Lessons",
@@ -230,7 +218,7 @@ async fn lessons(jar: CookieJar) -> Response {
             }
         },
     )
-    .into_response()
+    .into_response())
 }
 
 /// How long a correct answer stays on screen before the next question.
@@ -856,13 +844,17 @@ fn answer_box_active(place: usize) -> String {
 
 /// Lesson page: asks a question of one of the lesson's kinds and waits for the
 /// answer digits to be typed, in the op's typing order.
-async fn lesson(jar: CookieJar, Path(slug): Path<String>) -> Response {
+async fn lesson(
+    State(db): State<SqlitePool>,
+    jar: CookieJar,
+    Path(slug): Path<String>,
+) -> Result<Response, AppError> {
     let Some(lesson) = find_lesson(&slug) else {
-        return StatusCode::NOT_FOUND.into_response();
+        return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    let Some(student) = current_student(&jar) else {
+    let Some(student) = current_student(&db, &jar).await? else {
         // One level below the welcome page.
-        return Redirect::to("../").into_response();
+        return Ok(Redirect::to("../").into_response());
     };
     let Question { op, x, y } = lesson.random_question();
     let digits = lesson
@@ -903,7 +895,7 @@ async fn lesson(jar: CookieJar, Path(slug): Path<String>) -> Response {
     );
     // One level below the service root.
     let root = "../";
-    page(
+    Ok(page(
         Layout {
             root,
             title: lesson.name,
@@ -962,13 +954,13 @@ async fn lesson(jar: CookieJar, Path(slug): Path<String>) -> Response {
             }
         },
     )
-    .into_response()
+    .into_response())
 }
 
 /// A key press on a lesson page, along with the question it answers.
 #[derive(Deserialize)]
 #[allow(dead_code)] // The key details beyond `key` are received but not used yet.
-struct State {
+struct KeyPress {
     // Question state
     op: Op,
     x: u8,
@@ -999,32 +991,33 @@ struct State {
 /// character is shown briefly in red in the next answer box, then cleared, and forfeits
 /// the points for the question. Keys that aren't printable characters are ignored.
 async fn lesson_key(
+    State(db): State<SqlitePool>,
     jar: CookieJar,
     Path(slug): Path<String>,
-    ReadSignals(state): ReadSignals<State>,
-) -> Response {
+    ReadSignals(state): ReadSignals<KeyPress>,
+) -> Result<Response, AppError> {
     let Some(lesson) = find_lesson(&slug) else {
-        return StatusCode::NOT_FOUND.into_response();
+        return Ok(StatusCode::NOT_FOUND.into_response());
     };
-    if current_student(&jar).is_none() {
-        return StatusCode::FORBIDDEN.into_response();
+    if current_student(&db, &jar).await?.is_none() {
+        return Ok(StatusCode::FORBIDDEN.into_response());
     }
     let Some(answer) = lesson.answer(state.op, state.x, state.y) else {
-        return (StatusCode::BAD_REQUEST, "invalid question").into_response();
+        return Ok((StatusCode::BAD_REQUEST, "invalid question").into_response());
     };
     let expected = typing_order(state.op, answer);
     let Some(next) = expected
         .strip_prefix(state.answer.as_str())
         .and_then(|rest| rest.chars().next())
     else {
-        return (StatusCode::BAD_REQUEST, "invalid answer").into_response();
+        return Ok((StatusCode::BAD_REQUEST, "invalid answer").into_response());
     };
     if !state.elapsed.is_finite() || state.elapsed < 0.0 {
-        return (StatusCode::BAD_REQUEST, "invalid elapsed time").into_response();
+        return Ok((StatusCode::BAD_REQUEST, "invalid elapsed time").into_response());
     }
     let correct = state.key == next.to_string();
     let printable = is_printable(&state.key);
-    Sse::new(async_stream::stream! {
+    Ok(Sse::new(async_stream::stream! {
         if correct {
             let typed = format!("{}{next}", state.answer);
             if typed.len() < expected.len() {
@@ -1065,7 +1058,7 @@ async fn lesson_key(
             yield Ok(Event::from(PatchSignals::new(json!({ "wrong": "" }).to_string())));
         }
     })
-    .into_response()
+    .into_response())
 }
 
 /// Whether a browser key value is a single visible character, as opposed to a
@@ -1079,9 +1072,11 @@ fn is_printable(key: &str) -> bool {
 }
 
 /// Returns the student named by the request's student cookie, if it names a known student.
-fn current_student(jar: &CookieJar) -> Option<&'static Student> {
-    jar.get(STUDENT_COOKIE)
-        .and_then(|cookie| find_student(cookie.value()))
+async fn current_student(db: &SqlitePool, jar: &CookieJar) -> sqlx::Result<Option<Student>> {
+    match jar.get(STUDENT_COOKIE) {
+        Some(cookie) => db::find_student(db, cookie.value()).await,
+        None => Ok(None),
+    }
 }
 
 /// A level of the site, shown as a breadcrumb in the nav bar.
@@ -1114,7 +1109,7 @@ struct Layout {
     /// Breadcrumbs from the home page down to this page.
     crumbs: Vec<Crumb>,
     /// The current student, shown on the right of the nav bar.
-    student: Option<&'static Student>,
+    student: Option<Student>,
     /// Extra elements for the document head, such as scripts and stylesheets.
     head: Option<Markup>,
     /// Datastar state for the page. It comes before the nav bar so the nav bar
@@ -1183,7 +1178,7 @@ fn page(layout: Layout, body: Markup) -> Markup {
                         @if let Some(status) = layout.status { (status) }
                     }
                     div."nav-student" {
-                        @if let Some(student) = layout.student { (student_menu(root, student)) }
+                        @if let Some(student) = &layout.student { (student_menu(root, student)) }
                     }
                 }
                 main { (body) }
@@ -1198,14 +1193,52 @@ mod tests {
 
     #[tokio::test]
     async fn every_lesson_page_renders() {
-        let jar = CookieJar::new().add(Cookie::new(STUDENT_COOKIE, GUEST.id));
+        let db = db::open_in_memory().await.unwrap();
+        let jar = CookieJar::new().add(Cookie::new(STUDENT_COOKIE, db::GUEST_ID));
         for lesson in ALL_LESSONS {
             // Enough loads to see questions with every answer length the lesson has.
             for _ in 0..200 {
-                let response = super::lesson(jar.clone(), Path(lesson.slug.to_string())).await;
+                let response = super::lesson(
+                    State(db.clone()),
+                    jar.clone(),
+                    Path(lesson.slug.to_string()),
+                )
+                .await
+                .unwrap_or_else(|err| panic!("{}: {:#}", lesson.slug, err.0));
                 assert_eq!(response.status(), StatusCode::OK, "{}", lesson.slug);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn only_known_students_can_be_selected() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        for (id, expected) in [
+            ("erin", StatusCode::SEE_OTHER),
+            (db::GUEST_ID, StatusCode::SEE_OTHER),
+            ("nobody", StatusCode::BAD_REQUEST),
+        ] {
+            let form = SelectStudent {
+                student: id.to_string(),
+            };
+            let response = select_student(State(db.clone()), CookieJar::new(), Form(form))
+                .await
+                .unwrap_or_else(|err| panic!("{id}: {:#}", err.0));
+            assert_eq!(response.status(), expected, "{id}");
+        }
+    }
+
+    #[tokio::test]
+    async fn welcome_lists_registered_students() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let page = welcome(State(db), CookieJar::new())
+            .await
+            .unwrap_or_else(|err| panic!("{:#}", err.0))
+            .into_string();
+        assert!(page.contains(r#"value="erin""#), "{page}");
+        assert!(page.contains(r#"value="guest""#), "{page}");
     }
 
     #[test]

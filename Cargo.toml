@@ -20,6 +20,7 @@ maud = { version = "0.27", features = ["axum"] }
 rand = "0.10"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "runtime-tokio", "sqlite"] }
 tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "sync", "time", "signal"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
