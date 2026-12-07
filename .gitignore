@@ -52,7 +52,7 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# Build files
+# Build
 dist/
 build/
 target/
@@ -64,7 +64,10 @@ __pycache__/
 .venv/
 venv/
 
-# AI Files
+# AI
 .claude/worktrees
 .claude/settings.local.json
+
+# Obsidian
+.obsidian
 
