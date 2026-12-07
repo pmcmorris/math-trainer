@@ -368,7 +368,7 @@ fn points_for(elapsed_ms: f64, digits: usize) -> u32 {
 /// The kind of arithmetic a question asks for.
 ///
 /// Signals carry a plain ASCII value (`+`, `-`); the page maps it to the symbol it shows.
-#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 enum Op {
     #[serde(rename = "+")]
     Add,
@@ -445,7 +445,7 @@ impl Op {
 }
 
 /// A question `x op y`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Question {
     op: Op,
     x: u8,
@@ -576,6 +576,29 @@ impl Kind {
                 return Question { op: self.op, x, y };
             }
         }
+    }
+}
+
+/// The chance that a question asked right after the same question is discarded.
+const DISCARD_REPEAT: f64 = 0.8;
+
+/// The chance that a question asked right after the same question with x and y
+/// swapped is discarded, for ops where swapping them gives the same answer.
+const DISCARD_SWAPPED: f64 = 0.5;
+
+/// The chance that `question` is discarded when it would be asked right after `previous`.
+fn discard_chance(previous: Question, question: Question) -> f64 {
+    let swapped = Question {
+        x: previous.y,
+        y: previous.x,
+        ..previous
+    };
+    if question == previous {
+        DISCARD_REPEAT
+    } else if question == swapped && matches!(question.op, Op::Add | Op::Multiply) {
+        DISCARD_SWAPPED
+    } else {
+        0.0
     }
 }
 
@@ -883,6 +906,17 @@ impl Lesson {
     /// Picks a random question of one of the lesson's kinds.
     fn random_question(&self) -> Question {
         self.kinds[rand::random_range(0..self.kinds.len())].random_question()
+    }
+
+    /// Picks the question to ask after `previous`. A question that repeats the previous
+    /// one, or swaps its x and y, is often discarded for another, so repeats are rare.
+    fn next_question(&self, previous: Question) -> Question {
+        loop {
+            let question = self.random_question();
+            if !rand::random_bool(discard_chance(previous, question)) {
+                return question;
+            }
+        }
     }
 
     /// The answer to `x op y`, if the question is of one of the lesson's kinds.
@@ -1210,7 +1244,8 @@ async fn lesson_key(
                 .to_string(),
             )));
             tokio::time::sleep(SHOW_ANSWER_FOR).await;
-            let Question { op, x, y } = lesson.random_question();
+            let previous = Question { op: state.op, x: state.x, y: state.y };
+            let Question { op, x, y } = lesson.next_question(previous);
             let digits = lesson.answer(op, x, y).map_or(1, |answer| answer.to_string().len());
             yield Ok(Event::from(PatchSignals::new(
                 json!({
@@ -1605,6 +1640,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn repeated_and_swapped_questions_are_often_discarded() {
+        let q = |op, x, y| Question { op, x, y };
+        assert_eq!(
+            discard_chance(q(Op::Multiply, 7, 8), q(Op::Multiply, 7, 8)),
+            0.8
+        );
+        assert_eq!(
+            discard_chance(q(Op::Multiply, 7, 8), q(Op::Multiply, 8, 7)),
+            0.5
+        );
+        assert_eq!(discard_chance(q(Op::Add, 3, 4), q(Op::Add, 4, 3)), 0.5);
+        // A question with x and y the same is a repeat, not a swap.
+        assert_eq!(discard_chance(q(Op::Add, 4, 4), q(Op::Add, 4, 4)), 0.8);
+        // Swapping changes the answer for subtraction and division.
+        assert_eq!(
+            discard_chance(q(Op::Subtract, 4, 3), q(Op::Subtract, 3, 4)),
+            0.0
+        );
+        assert_eq!(
+            discard_chance(q(Op::Divide, 8, 4), q(Op::Divide, 4, 8)),
+            0.0
+        );
+        assert_eq!(
+            discard_chance(q(Op::Multiply, 7, 8), q(Op::Multiply, 7, 9)),
+            0.0
+        );
+        assert_eq!(discard_chance(q(Op::Multiply, 7, 8), q(Op::Add, 7, 8)), 0.0);
+    }
+
+    #[test]
+    fn repeated_questions_are_rare() {
+        // Dividing by 7 has 11 questions, so about 1 in 11 random questions would repeat
+        // the one before. Discarding 80% of repeats brings that to about 1 in 50.
+        let lesson = find_lesson("div-by-7").unwrap();
+        let mut previous = lesson.random_question();
+        let mut repeats = 0;
+        for _ in 0..10_000 {
+            let question = lesson.next_question(previous);
+            repeats += usize::from(question == previous);
+            previous = question;
+        }
+        assert!(repeats < 400, "{repeats} repeats in 10000 questions");
     }
 
     #[test]
