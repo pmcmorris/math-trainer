@@ -38,6 +38,12 @@ Register a student so they can be selected on the welcome page:
 cargo run --bin math-trainer -- add-student erin Erin
 ```
 
+To start over with a fresh database holding the test students, stop the server and run:
+
+```
+scripts/db-reset.sh
+```
+
 ## Quick Links
 
 - [Product Design](docs/design.md)
