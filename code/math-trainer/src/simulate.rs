@@ -359,20 +359,22 @@ mod tests {
                 }
             }
         }
+        // The median time, which the occasional long pause does not move.
         let time = |answers: &[(f64, f64)]| {
-            answers.iter().map(|answer| answer.0).sum::<f64>() / answers.len() as f64
+            let mut times: Vec<f64> = answers.iter().map(|answer| answer.0).collect();
+            times.sort_by(f64::total_cmp);
+            times[times.len() / 2]
         };
         let mistakes = |answers: &[(f64, f64)]| {
             answers.iter().map(|answer| answer.1).sum::<f64>() / answers.len() as f64
         };
-        // Pauses make times vary, so the margins are wide.
         assert!(
-            time(&slow) > 1.6 * time(&other),
+            time(&slow) > 2.0 * time(&other),
             "{} {}",
             time(&slow),
             time(&other)
         );
-        assert!(time(&missed) < 1.4 * time(&other));
+        assert!(time(&missed) < 1.3 * time(&other));
         assert!(mistakes(&missed) > 2.5 * mistakes(&other));
         assert!(mistakes(&slow) < 2.0 * mistakes(&other));
     }

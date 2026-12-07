@@ -279,16 +279,12 @@ fn stats_view(periods: &Periods) -> Markup {
     ];
     html! {
         // The chosen period is a local signal: choosing one needs no request.
-        div."stats" data-signals=r#"{"_period": "today"}"# {
-            div."period-picker" role="group" aria-label="Period" {
-                @for (period, label, ..) in &choices {
-                    button type="button"
-                        aria-pressed=(*period == "today")
-                        "data-attr:aria-pressed"=(format!("String($_period == '{period}')"))
-                        "data-on:click"=(format!("$_period = '{period}'"))
-                    { (label) }
-                }
-            }
+        div."stats" data-signals=r#"{"_period": "today", "_view": "charts"}"# {
+            (picker(
+                "_period",
+                "Period",
+                &choices.map(|(period, label, ..)| (period, label)),
+            ))
             @for (period, label, stats, count, empty) in &choices {
                 // Hidden until Datastar shows it, except today, so the page never shows
                 // more than one period while loading.
@@ -305,9 +301,10 @@ fn stats_view(periods: &Periods) -> Markup {
 }
 
 /// One period of a student's practice statistics: totals in tiles, with `count` as the
-/// last tile, then, for periods longer than a day, a row for each day, then the facts to
-/// practice and a row for each lesson practiced. A period without practice shows `empty`
-/// instead.
+/// last tile, then tables: for periods longer than a day, a row for each day, then the
+/// facts to practice and a row for each lesson practiced. Periods longer than a day also
+/// have charts of each day, with buttons to show either the charts or the tables. A
+/// period without practice shows `empty` instead.
 fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
     let stats = &period.stats;
     let totals = &stats.totals;
@@ -328,6 +325,70 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
             .position(|lesson| lesson.name == *name)
             .unwrap_or(usize::MAX)
     });
+    // The tables: practice on each day, for periods longer than a day, then the facts to
+    // practice and the lessons practiced.
+    let tables = html! {
+        @if let Some(days) = &period.days {
+            h2."period-heading" { "Practice Frequency" }
+            div."wide" {
+                table."lesson-stats"."practice-days" {
+                    thead {
+                        tr {
+                            th scope="col" { "Date" }
+                            th scope="col" { "Minutes" }
+                            th scope="col" { "Questions" }
+                            th scope="col" { "Points" }
+                        }
+                    }
+                    tbody {
+                        @for day in days {
+                            @if day.questions == 0 {
+                                tr."day-off" {
+                                    th scope="row" { (day_label(day)) }
+                                    td { "–" }
+                                    td { "–" }
+                                    td { "–" }
+                                }
+                            } @else {
+                                tr {
+                                    th scope="row" { (day_label(day)) }
+                                    td { (practice_minutes(day.practice_ms)) }
+                                    td { (day.questions) }
+                                    td { (day.points) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (weak_facts_view(&period.advice))
+        h2."period-heading" { "Lessons Logged" }
+        div."wide" {
+            table."lesson-stats" {
+                thead {
+                    tr {
+                        th scope="col" { "Lesson" }
+                        th scope="col" { "Questions" }
+                        th scope="col" { "Accuracy" }
+                        th scope="col" { "Average time" }
+                        th scope="col" { "Points" }
+                    }
+                }
+                tbody {
+                    @for (name, totals) in lessons {
+                        tr {
+                            th scope="row" { (name) }
+                            td { (totals.questions) }
+                            td { (accuracy(totals)) }
+                            td { (mean_time(totals)) }
+                            td { (totals.points) }
+                        }
+                    }
+                }
+            }
+        }
+    };
     html! {
         @if totals.questions == 0 {
             p."note" { (empty) }
@@ -340,66 +401,37 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
                 div { dt { "Practice time" } dd { (practice_time(stats.practice_ms)) } }
                 div { dt { (count.0) } dd { (count.1) } }
             }
-            @if let Some(days) = &period.days {
-                (daily_charts(days))
-                h2."period-heading" { "Practice Frequency" }
-                div."wide" {
-                    table."lesson-stats"."practice-days" {
-                        thead {
-                            tr {
-                                th scope="col" { "Date" }
-                                th scope="col" { "Minutes" }
-                                th scope="col" { "Questions" }
-                                th scope="col" { "Points" }
-                            }
-                        }
-                        tbody {
-                            @for day in days {
-                                @if day.questions == 0 {
-                                    tr."day-off" {
-                                        th scope="row" { (day_label(day)) }
-                                        td { "–" }
-                                        td { "–" }
-                                        td { "–" }
-                                    }
-                                } @else {
-                                    tr {
-                                        th scope="row" { (day_label(day)) }
-                                        td { (practice_minutes(day.practice_ms)) }
-                                        td { (day.questions) }
-                                        td { (day.points) }
-                                    }
-                                }
-                            }
-                        }
+            @match &period.days {
+                // Periods longer than a day have charts, with buttons to choose between
+                // them and the tables. Charts are shown to begin with; the tables are
+                // hidden until Datastar shows them, so both never show while loading.
+                Some(days) => {
+                    (picker("_view", "View", &[("charts", "Charts"), ("tables", "Tables")]))
+                    div."view" data-show="$_view == 'charts'" {
+                        (daily_charts(days))
+                    }
+                    div."view" style="display: none" data-show="$_view == 'tables'" {
+                        (tables)
                     }
                 }
+                None => (tables),
             }
-            (weak_facts_view(&period.advice))
-            h2."period-heading" { "Lessons Logged" }
-            div."wide" {
-                table."lesson-stats" {
-                    thead {
-                        tr {
-                            th scope="col" { "Lesson" }
-                            th scope="col" { "Questions" }
-                            th scope="col" { "Accuracy" }
-                            th scope="col" { "Average time" }
-                            th scope="col" { "Points" }
-                        }
-                    }
-                    tbody {
-                        @for (name, totals) in lessons {
-                            tr {
-                                th scope="row" { (name) }
-                                td { (totals.questions) }
-                                td { (accuracy(totals)) }
-                                td { (mean_time(totals)) }
-                                td { (totals.points) }
-                            }
-                        }
-                    }
-                }
+        }
+    }
+}
+
+/// Buttons joined in a row that choose the value of a local `signal`, from `options` of
+/// values and labels; the first is chosen to begin with. Choosing needs no request.
+fn picker(signal: &str, label: &str, options: &[(&str, &str)]) -> Markup {
+    let first = options.first().map(|(value, _)| *value);
+    html! {
+        div."period-picker" role="group" aria-label=(label) {
+            @for (value, text) in options {
+                button type="button"
+                    aria-pressed=(Some(*value) == first)
+                    "data-attr:aria-pressed"=(format!("String(${signal} == '{value}')"))
+                    "data-on:click"=(format!("${signal} = '{value}'"))
+                { (text) }
             }
         }
     }
@@ -1963,6 +1995,17 @@ mod tests {
             "{page}"
         );
         assert!(page.contains("Multiplication: times 7"), "{page}");
+        // The longer periods choose between charts and tables, with charts shown and
+        // tables hidden to begin with; today has only tables.
+        assert_eq!(page.matches(r#"aria-label="View""#).count(), 2, "{page}");
+        assert_eq!(page.matches(r#"<svg class="chart""#).count(), 6, "{page}");
+        assert_eq!(
+            page.matches(r#"style="display: none" data-show="$_view == 'tables'""#)
+                .count(),
+            2,
+            "{page}"
+        );
+        assert_eq!(page.matches("Lessons Logged").count(), 3, "{page}");
     }
 
     #[test]

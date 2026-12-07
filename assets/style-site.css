@@ -176,6 +176,9 @@ main {
     border: none;
     border-radius: 0;
 }
+/* The charts or tables picker, below a period's tiles, and the view it shows. */
+.stat-tiles + .period-picker { margin-top: 1.5rem; }
+.view > :first-child { margin-top: 0; }
 .period-picker button + button { border-left: 1px solid var(--border); }
 .period-picker button:hover { background: var(--border); }
 .period-picker button[aria-pressed="true"] {
