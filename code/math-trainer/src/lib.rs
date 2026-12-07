@@ -16,7 +16,7 @@ use axum::{
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use datastar::{axum::ReadSignals, prelude::PatchSignals};
 use maud::{DOCTYPE, Markup, html};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::json;
 use sqlx::SqlitePool;
 
@@ -1091,19 +1091,15 @@ async fn lesson(
         // One level below the welcome page.
         return Ok(Redirect::to("../").into_response());
     };
-    // Each visit is a practice session. The guest's practice is not recorded.
-    let session = if student.id == db::GUEST_ID {
-        None
-    } else {
-        Some(db::start_session(&db, &student.id, lesson.slug, db::now_ms()).await?)
-    };
     let Question { op, x, y } = lesson.random_question();
     let digits = lesson
         .answer(op, x, y)
         .map_or(1, |answer| answer.to_string().len());
     let signals = json!({
-        // The practice session that answers are recorded in, or null when not recorded.
-        "session": session,
+        // The practice session that answers are recorded in. Null until the server
+        // starts one, with the first answer or wrong key, so a visit without practice
+        // leaves no session behind.
+        "session": null,
         "op": op,
         "x": x,
         "y": y,
@@ -1205,6 +1201,7 @@ async fn lesson(
 #[allow(dead_code)] // The key details beyond `key` are received but not used yet.
 struct KeyPress {
     /// The practice session to record in, or none when practice is not recorded.
+    #[serde(default, deserialize_with = "session_id")]
     session: Option<i64>,
     // Question state
     op: Op,
@@ -1228,6 +1225,23 @@ struct KeyPress {
     alt: bool,
     meta: bool,
     repeat: bool,
+}
+
+/// Reads the session signal: a session id, or none. Datastar sends a signal whose value
+/// is null as an empty string, so that also means none.
+fn session_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Signal {
+        Id(i64),
+        Text(String),
+    }
+    match Option::<Signal>::deserialize(deserializer)? {
+        Some(Signal::Id(id)) => Ok(Some(id)),
+        Some(Signal::Text(text)) if text.is_empty() => Ok(None),
+        Some(Signal::Text(text)) => text.parse().map(Some).map_err(serde::de::Error::custom),
+        None => Ok(None),
+    }
 }
 
 /// Checks a key press against the next digit of the answer, in the op's typing order.
@@ -1261,21 +1275,40 @@ async fn lesson_key(
     if !state.elapsed.is_finite() || state.elapsed < 0.0 {
         return Ok((StatusCode::BAD_REQUEST, "invalid elapsed time").into_response());
     }
+    let correct = state.key == next.to_string();
+    let printable = is_printable(&state.key);
+    let typed = format!("{}{next}", state.answer);
+    let complete = correct && typed.len() == expected.len();
+    // Completed answers and wrong keys are recorded; other keys are not.
+    let recorded = complete || (!correct && printable);
     // A session is only recorded in by the student it belongs to, for its own lesson.
-    // The guest's practice is never recorded.
+    // The first recorded key press of a visit starts the session, from when the page
+    // showed its first question, and the page is sent its id. The guest's practice is
+    // never recorded.
+    let mut started = None;
     let session = match state.session {
-        Some(id) if student.id != db::GUEST_ID => {
+        _ if student.id == db::GUEST_ID => None,
+        Some(id) => {
             if !db::owns_session(&db, id, &student.id, lesson.slug).await? {
                 return Ok(StatusCode::FORBIDDEN.into_response());
             }
             Some(id)
         }
-        _ => None,
+        None if recorded => {
+            let opened_at = db::now_ms() - state.elapsed.round() as i64;
+            let id = db::start_session(&db, &student.id, lesson.slug, opened_at).await?;
+            started = Some(id);
+            Some(id)
+        }
+        None => None,
     };
-    let correct = state.key == next.to_string();
-    let printable = is_printable(&state.key);
-    let typed = format!("{}{next}", state.answer);
-    let complete = correct && typed.len() == expected.len();
+    // Adds the id of a session started by this key press to the first signals sent back.
+    let with_session = move |mut signals: serde_json::Value| {
+        if let Some(id) = started {
+            signals["session"] = json!(id);
+        }
+        signals.to_string()
+    };
     let points = if state.mistake {
         0
     } else {
@@ -1319,14 +1352,11 @@ async fn lesson_key(
                 )));
                 return;
             }
-            yield Ok(Event::from(PatchSignals::new(
-                json!({
-                    "answer": typed,
-                    "score": state.score.saturating_add(points),
-                    "lastAward": format!("+{points} ({} ms)", state.elapsed.floor()),
-                })
-                .to_string(),
-            )));
+            yield Ok(Event::from(PatchSignals::new(with_session(json!({
+                "answer": typed,
+                "score": state.score.saturating_add(points),
+                "lastAward": format!("+{points} ({} ms)", state.elapsed.floor()),
+            })))));
             tokio::time::sleep(SHOW_ANSWER_FOR).await;
             let previous = Question { op: state.op, x: state.x, y: state.y };
             let Question { op, x, y } = lesson.next_question(previous);
@@ -1344,9 +1374,9 @@ async fn lesson_key(
                 .to_string(),
             )));
         } else if printable {
-            yield Ok::<_, Infallible>(Event::from(PatchSignals::new(
-                json!({ "wrong": state.key, "mistake": true }).to_string(),
-            )));
+            yield Ok::<_, Infallible>(Event::from(PatchSignals::new(with_session(
+                json!({ "wrong": state.key, "mistake": true }),
+            ))));
             tokio::time::sleep(SHOW_WRONG_FOR).await;
             yield Ok(Event::from(PatchSignals::new(json!({ "wrong": "" }).to_string())));
         }
@@ -1554,15 +1584,35 @@ mod tests {
     }
 
     async fn press(db: &SqlitePool, jar: CookieJar, signals: ReadSignals<KeyPress>) -> StatusCode {
-        lesson_key(
+        press_and_read(db, jar, signals).await.0
+    }
+
+    /// Sends a key press and reads the whole event stream sent back.
+    async fn press_and_read(
+        db: &SqlitePool,
+        jar: CookieJar,
+        signals: ReadSignals<KeyPress>,
+    ) -> (StatusCode, String) {
+        let response = lesson_key(
             State(db.clone()),
             jar,
             Path("mul-times-7".to_string()),
             signals,
         )
         .await
-        .unwrap_or_else(|err| panic!("{:#}", err.0))
-        .status()
+        .unwrap_or_else(|err| panic!("{:#}", err.0));
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    async fn session_count(db: &SqlitePool) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM practice_sessions")
+            .fetch_one(db)
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -1577,10 +1627,22 @@ mod tests {
         .await
         .unwrap_or_else(|err| panic!("{:#}", err.0));
         assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            session_count(&db).await,
+            0,
+            "opening a lesson starts no session"
+        );
+
+        // A wrong key starts the session and sends its id back.
+        let (status, events) =
+            press_and_read(&db, signed_in("erin"), key_press(None, "", "4", false)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(events.contains(r#""session":1"#), "{events}");
+        assert_eq!(session_count(&db).await, 1);
         let session = Some(1);
 
-        // A wrong key, then 5 and 6 for 56.
-        for (answer, key, mistake) in [("", "4", false), ("", "5", true), ("5", "6", true)] {
+        // Then 5 and 6 for 56, in the same session.
+        for (answer, key, mistake) in [("", "5", true), ("5", "6", true)] {
             let status = press(
                 &db,
                 signed_in("erin"),
@@ -1618,6 +1680,57 @@ mod tests {
             "{page}"
         );
         assert!(page.contains("Multiplication: times 7"), "{page}");
+    }
+
+    #[test]
+    fn a_session_signal_without_a_session_is_read_as_none() {
+        let read = |session: serde_json::Value| {
+            let mut signals = json!({
+                "question": 1, "op": "*", "x": 7, "y": 8, "answer": "", "mistake": false,
+                "score": 0, "elapsed": 100.0, "key": "5", "code": "", "shift": false,
+                "ctrl": false, "alt": false, "meta": false, "repeat": false,
+            });
+            if !session.is_null() {
+                signals["session"] = session;
+            }
+            serde_json::from_value::<KeyPress>(signals).map(|press| press.session)
+        };
+        // As Datastar sends a null signal, and as it sends an id.
+        assert_eq!(read(json!("")).unwrap(), None);
+        assert_eq!(read(json!(12)).unwrap(), Some(12));
+        assert_eq!(read(json!("12")).unwrap(), Some(12));
+        // Left out altogether.
+        assert_eq!(read(serde_json::Value::Null).unwrap(), None);
+        assert!(read(json!("twelve")).is_err());
+    }
+
+    #[tokio::test]
+    async fn keys_that_record_nothing_start_no_session() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        // The first digit of 56, which records nothing until the answer is complete, and
+        // a key that is not a printable character.
+        for (answer, key) in [("", "5"), ("", "Shift")] {
+            let (status, events) =
+                press_and_read(&db, signed_in("erin"), key_press(None, answer, key, false)).await;
+            assert_eq!(status, StatusCode::OK, "{key}");
+            assert!(!events.contains("session"), "{key}: {events}");
+        }
+        assert_eq!(session_count(&db).await, 0);
+        // Completing an answer starts one, from when the question was shown.
+        let before = db::now_ms();
+        let (_, events) =
+            press_and_read(&db, signed_in("erin"), key_press(None, "5", "6", false)).await;
+        assert!(events.contains(r#""session":1"#), "{events}");
+        let started_at: i64 = sqlx::query_scalar("SELECT started_at FROM practice_sessions")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        // The key press came 1200 ms after the question appeared.
+        assert!(
+            (before - 1300..=db::now_ms() - 1200).contains(&started_at),
+            "{started_at}"
+        );
     }
 
     #[tokio::test]
@@ -1659,6 +1772,15 @@ mod tests {
             db::student_stats(&db, "erin", 0).await.unwrap(),
             db::Stats::default()
         );
+        // Nor does a guest's answer start a session of their own.
+        let (_, events) = press_and_read(
+            &db,
+            signed_in(db::GUEST_ID),
+            key_press(None, "5", "6", false),
+        )
+        .await;
+        assert!(!events.contains("session"), "{events}");
+        assert_eq!(session_count(&db).await, 1);
         let page = welcome(State(db), signed_in(db::GUEST_ID))
             .await
             .unwrap_or_else(|err| panic!("{:#}", err.0))
