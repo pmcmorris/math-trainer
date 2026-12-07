@@ -37,3 +37,10 @@ Services SHALL work unchanged whether they are served at the root of a domain or
 - Routes are still defined at the root on the server; a proxy serving a prefix strips it before forwarding.
 - No configuration names the prefix.
 
+### Use SQLite through sqlx for persistent data
+Persistent data, such as students, progress, statistics, and practice sessions, is stored in a SQLite database accessed with the `sqlx` crate.
+- The database is a single local file opened by the server; no separate database service is run.
+- The database runs in WAL mode so reads are not blocked by writes.
+- Schema changes are made with `sqlx` migrations that run when the server starts.
+- Backups use the SQLite backup API, `VACUUM INTO`, or a streaming tool such as Litestream, never a plain copy of the database file while the server is running.
+- Revisit this decision, most likely in favor of PostgreSQL, if the service must run as more than one instance or across more than one host.
