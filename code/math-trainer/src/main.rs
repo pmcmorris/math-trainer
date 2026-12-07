@@ -35,9 +35,10 @@ enum Command {
         student: String,
         /// Lesson to practice, such as `mul-times-7`. A random lesson when left out.
         lesson: Option<String>,
-        /// Questions answered in the lesson.
-        #[arg(long, default_value_t = 20)]
-        questions: u32,
+        /// Questions answered in the lesson. Until the lesson is complete when left out,
+        /// as lessons on the site are.
+        #[arg(long)]
+        questions: Option<u32>,
         /// Whole days before now that the lesson ends.
         #[arg(long, default_value_t = 0)]
         days_ago: u32,

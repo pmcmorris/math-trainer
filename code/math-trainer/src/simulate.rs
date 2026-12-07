@@ -6,8 +6,8 @@ use anyhow::{Context, bail};
 use sqlx::SqlitePool;
 
 use crate::{
-    ALL_LESSONS, Lesson, Question, SHOW_ANSWER_FOR, db, find_lesson, points_for, practice_for,
-    typing_order,
+    ALL_LESSONS, LESSON_PRACTICE_MS, Lesson, Question, SHOW_ANSWER_FOR, db, find_lesson,
+    points_for, practice_for, typing_order,
 };
 
 /// The chance that the simulated student pauses on a question, to try out the limit on
@@ -20,8 +20,9 @@ const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
 
 /// How a simulated student practices a lesson.
 pub struct Practice {
-    /// Questions answered in the lesson.
-    pub questions: u32,
+    /// Questions answered in the lesson. When none are given, the lesson runs until it is
+    /// complete, as lessons on the site do.
+    pub questions: Option<u32>,
     /// Whole days before now that the lesson ends.
     pub days_ago: u32,
     /// Minutes before that the lesson ends, to spread lessons through a day.
@@ -72,7 +73,7 @@ pub async fn simulate_lesson(
     lesson_slug: Option<&str>,
     practice: &Practice,
 ) -> anyhow::Result<Simulated> {
-    if practice.questions == 0 {
+    if practice.questions == Some(0) {
         bail!("a simulated lesson needs at least one question");
     }
     if !(0.0..=1.0).contains(&practice.mistake_rate) {
@@ -167,7 +168,13 @@ fn plan_lesson(lesson: &Lesson, practice: &Practice) -> Vec<Planned> {
     // The first question appears a moment after the page is opened.
     let mut asked_at = 1000.0;
     let mut previous = None;
-    for number in 1..=practice.questions {
+    let mut earned = 0.0;
+    let mut number = 0;
+    while practice
+        .questions
+        .map_or(earned < LESSON_PRACTICE_MS, |questions| number < questions)
+    {
+        number += 1;
         let question = match previous {
             Some(previous) => lesson.next_question(previous),
             None => lesson.random_question(),
@@ -220,6 +227,7 @@ fn plan_lesson(lesson: &Lesson, practice: &Practice) -> Vec<Planned> {
             practice_ms: practice_for(elapsed_ms, digits),
             at: asked_at + elapsed_ms,
         });
+        earned += practice_for(elapsed_ms, digits);
         // The answer is shown briefly before the next question appears.
         asked_at += elapsed_ms + SHOW_ANSWER_FOR.as_millis() as f64;
     }
@@ -232,7 +240,7 @@ mod tests {
 
     fn practice(questions: u32, days_ago: u32, mistake_rate: f64) -> Practice {
         Practice {
-            questions,
+            questions: Some(questions),
             days_ago,
             minutes_ago: 0,
             mistake_rate,
@@ -260,6 +268,25 @@ mod tests {
         assert!(stats.practice_ms > 0 && stats.practice_ms <= 30 * 10_000);
         assert_eq!(stats.lessons.len(), 1);
         assert_eq!(stats.lessons[0].0, "mul-times-7");
+    }
+
+    #[tokio::test]
+    async fn a_lesson_without_a_question_count_runs_until_complete() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let practice = Practice {
+            questions: None,
+            ..practice(1, 0, 0.1)
+        };
+        simulate_lesson(&db, "erin", Some("mul-times-7"), &practice)
+            .await
+            .unwrap();
+        let stats = db::student_stats(&db, "erin", 0).await.unwrap();
+        // The last answer reaches the lesson's length; the one before falls short of it.
+        let limit = LESSON_PRACTICE_MS as i64;
+        assert!(stats.practice_ms >= limit, "{}", stats.practice_ms);
+        // Each answer to times 7 credits at most 10 seconds.
+        assert!(stats.practice_ms < limit + 10_000, "{}", stats.practice_ms);
     }
 
     #[tokio::test]

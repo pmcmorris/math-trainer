@@ -56,3 +56,21 @@
 }
 .answer.active { border-color: var(--accent); }
 .answer.wrong { color: var(--error); }
+/* How much of the lesson's practice time has been earned. */
+.lesson-progress {
+    display: block;
+    width: 100%;
+    height: 0.4rem;
+    margin-top: 1.75rem;
+    border: none;
+    border-radius: 0.2rem;
+    background: var(--bg);
+    appearance: none;
+}
+.lesson-progress::-webkit-progress-bar { border-radius: 0.2rem; background: var(--bg); }
+.lesson-progress::-webkit-progress-value { border-radius: 0.2rem; background: var(--accent); }
+.lesson-progress::-moz-progress-bar { border-radius: 0.2rem; background: var(--accent); }
+.complete { text-align: center; }
+.complete h1 { margin-top: 0; }
+.complete .choices { margin-top: 1.5rem; }
+.complete .choices .button + .button { margin-top: 0.5rem; }

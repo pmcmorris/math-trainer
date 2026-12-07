@@ -418,6 +418,10 @@ const SHOW_ANSWER_FOR: Duration = Duration::from_millis(400);
 /// How long a wrong key stays on screen, in red, before the box is cleared.
 const SHOW_WRONG_FOR: Duration = Duration::from_millis(100);
 
+/// The practice time a lesson lasts for: once its answers have earned this much, in
+/// milliseconds, the lesson is complete.
+const LESSON_PRACTICE_MS: f64 = 2.0 * 60.0 * 1000.0;
+
 /// The most practice time a question credits for each digit of its answer, so time
 /// spent idle on a question does not count as practice.
 const MAX_PRACTICE_PER_DIGIT_MS: f64 = 5000.0;
@@ -1112,20 +1116,30 @@ async fn lesson(
         "mistake": false,
         "score": 0,
         "lastAward": "",
+        // Milliseconds of practice time earned in the lesson so far, and whether it has
+        // reached the lesson's length, which completes the lesson.
+        "earned": 0,
+        "finished": false,
         // The correct digits typed so far, in typing order (see `typing_order`).
         "answer": "",
         // A wrong key being shown in red in the next answer box, or empty.
         "wrong": "",
         "sending": false,
+        // The question being timed, so the timer starts only once for each question.
+        "_timedQuestion": 0,
     });
-    // Start timing whenever a new question appears.
-    let on_question = "$question; $askedAt = performance.now()";
+    // Start timing whenever a new question appears. Datastar can run this effect again
+    // while the question is unchanged, such as when other signals change, so the timer
+    // only restarts when the question number differs from the one being timed.
+    let on_question = "$question !== $_timedQuestion \
+        && ($_timedQuestion = $question, $askedAt = performance.now())";
     // Every key press is sent to the server, except while a request is in flight,
-    // which covers the time a correct answer or a wrong key is shown. The URL is relative to this page.
+    // which covers the time a correct answer or a wrong key is shown, and once the
+    // lesson is complete. The URL is relative to this page.
     let on_keydown = format!(
-        "$sending || @post('{}/key', {{payload: {{\
+        "$finished || $sending || @post('{}/key', {{payload: {{\
         session: $session, question: $question, op: $op, x: $x, y: $y, answer: $answer, \
-        mistake: $mistake, score: $score, \
+        mistake: $mistake, score: $score, earned: $earned, \
         elapsed: performance.now() - $askedAt, \
         key: evt.key, code: evt.code, \
         shift: evt.shiftKey, ctrl: evt.ctrlKey, alt: evt.altKey, meta: evt.metaKey, \
@@ -1159,7 +1173,7 @@ async fn lesson(
             }),
         },
         html! {
-            div."card" {
+            div."card" data-show="!$finished" {
                 p."question-number" { "Question " span data-text="$question" { "1" } }
                 // Written vertically, like a sum on paper: x, then + and y, a bar, the answer,
                 // with the digits lined up in tens and ones columns. The tens column is
@@ -1190,6 +1204,25 @@ async fn lesson(
                         {}
                     }
                 }
+                progress."lesson-progress"
+                    max=(LESSON_PRACTICE_MS)
+                    value="0"
+                    "data-attr:value"="$earned"
+                    aria-label="Lesson progress"
+                {}
+            }
+            // Hidden until Datastar shows it, once the lesson is complete.
+            div."card"."complete" style="display: none" data-show="$finished" {
+                h1 { "Lesson complete!" }
+                p {
+                    "You scored " span."score-value" data-text="$score" { "0" }
+                    " points in " span data-text="$question" { "0" } " questions."
+                }
+                div."choices" {
+                    // Relative to this page: the lesson itself, and the lessons page.
+                    a."button" href=(lesson.slug) { "Practice again" }
+                    a."button" href="../lessons" { "Back to lessons" }
+                }
             }
         },
     )
@@ -1215,6 +1248,9 @@ struct KeyPress {
     mistake: bool,
     // Score state
     score: u32,
+    /// Milliseconds of practice time earned in the lesson before this key press.
+    #[serde(default)]
+    earned: f64,
     /// Milliseconds from the question appearing to this key press, measured by the browser.
     elapsed: f64,
     // Key press state
@@ -1249,7 +1285,9 @@ fn session_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>,
 /// briefly with the points it earned, then a new question is sent. Any other printable
 /// character is shown briefly in red in the next answer box, then cleared, and forfeits
 /// the points for the question. Keys that aren't printable characters are ignored.
-/// Completed answers and wrong keys are recorded in the page's practice session.
+/// Completed answers and wrong keys are recorded in the page's practice session. Once
+/// the answers have earned the lesson's length of practice time, the lesson is complete
+/// and no new question is sent.
 async fn lesson_key(
     State(db): State<SqlitePool>,
     jar: CookieJar,
@@ -1274,6 +1312,13 @@ async fn lesson_key(
     };
     if !state.elapsed.is_finite() || state.elapsed < 0.0 {
         return Ok((StatusCode::BAD_REQUEST, "invalid elapsed time").into_response());
+    }
+    if !state.earned.is_finite() || state.earned < 0.0 {
+        return Ok((StatusCode::BAD_REQUEST, "invalid earned time").into_response());
+    }
+    // A complete lesson takes no more answers.
+    if state.earned >= LESSON_PRACTICE_MS {
+        return Ok(StatusCode::NO_CONTENT.into_response());
     }
     let correct = state.key == next.to_string();
     let printable = is_printable(&state.key);
@@ -1314,6 +1359,8 @@ async fn lesson_key(
     } else {
         points_for(state.elapsed, expected.len())
     };
+    let practice_ms = practice_for(state.elapsed, expected.len());
+    let earned = state.earned + practice_ms;
     if let Some(session_id) = session {
         let asked = db::Asked {
             session_id,
@@ -1329,7 +1376,7 @@ async fn lesson_key(
                 elapsed_ms: state.elapsed,
                 mistake: state.mistake,
                 points,
-                practice_ms: practice_for(state.elapsed, expected.len()),
+                practice_ms,
             };
             db::record_answer(&db, &answered, db::now_ms()).await?;
         } else if !correct && printable {
@@ -1356,8 +1403,13 @@ async fn lesson_key(
                 "answer": typed,
                 "score": state.score.saturating_add(points),
                 "lastAward": format!("+{points} ({} ms)", state.elapsed.floor()),
+                "earned": earned,
             })))));
             tokio::time::sleep(SHOW_ANSWER_FOR).await;
+            if earned >= LESSON_PRACTICE_MS {
+                yield Ok(Event::from(PatchSignals::new(json!({ "finished": true }).to_string())));
+                return;
+            }
             let previous = Question { op: state.op, x: state.x, y: state.y };
             let Question { op, x, y } = lesson.next_question(previous);
             let digits = lesson.answer(op, x, y).map_or(1, |answer| answer.to_string().len());
@@ -1568,6 +1620,7 @@ mod tests {
             answer: answer.to_string(),
             mistake,
             score: 0,
+            earned: 0.0,
             elapsed: 1200.0,
             key: key.to_string(),
             code: String::new(),
@@ -1702,6 +1755,37 @@ mod tests {
         // Left out altogether.
         assert_eq!(read(serde_json::Value::Null).unwrap(), None);
         assert!(read(json!("twelve")).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_lesson_is_complete_once_it_has_earned_its_practice_time() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        // An answer that falls short of the lesson's length is followed by a new question.
+        let mut short = key_press(None, "5", "6", false);
+        short.0.earned = LESSON_PRACTICE_MS - 5_000.0;
+        let (_, events) = press_and_read(&db, signed_in("erin"), short).await;
+        assert!(!events.contains("finished"), "{events}");
+        assert!(events.contains(r#""question":2"#), "{events}");
+        // An answer that reaches it completes the lesson instead.
+        let mut last = key_press(Some(1), "5", "6", false);
+        last.0.question = 2;
+        last.0.earned = LESSON_PRACTICE_MS - 1_000.0;
+        let (_, events) = press_and_read(&db, signed_in("erin"), last).await;
+        assert!(events.contains(r#""finished":true"#), "{events}");
+        assert!(!events.contains(r#""question":3"#), "{events}");
+        let stats = db::student_stats(&db, "erin", 0).await.unwrap();
+        assert_eq!(stats.totals.questions, 2);
+
+        // A complete lesson records no more answers.
+        let mut after = key_press(Some(1), "5", "6", false);
+        after.0.question = 3;
+        after.0.earned = LESSON_PRACTICE_MS;
+        let (status, events) = press_and_read(&db, signed_in("erin"), after).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(events.is_empty(), "{events}");
+        let stats = db::student_stats(&db, "erin", 0).await.unwrap();
+        assert_eq!(stats.totals.questions, 2);
     }
 
     #[tokio::test]

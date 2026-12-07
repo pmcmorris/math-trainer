@@ -56,7 +56,6 @@ for day in "${practice_days[@]}"; do
         ./target/debug/math-trainer simulate-lesson "$student" \
             --days-ago "$day" \
             --minutes-ago $((last_minutes_ago + (lessons - lesson) * minutes_between)) \
-            --questions $((RANDOM % 16 + 15)) \
             --mistake-rate "$mistake_rate" \
             --seconds-per-digit "$seconds_per_digit"
     done
