@@ -29,7 +29,7 @@ To run the server and have it automatically restart on code changes:
 watchexec --restart -e rs,toml,js,css,sql -- cargo run --bin math-trainer
 ```
 
-The server stores its data in the SQLite database `math-trainer.db` in the current directory, creating it and applying migrations at startup.
+The server stores its data in the SQLite database `data/math-trainer.db` under the current directory, creating it and applying migrations at startup.
 Use `--database <path>` to choose another file.
 
 Register a student so they can be selected on the welcome page:

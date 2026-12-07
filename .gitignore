@@ -40,9 +40,8 @@ $RECYCLE.BIN/
 .env.*
 !.env.example
 
-# Local databases
-math-trainer.db
-math-trainer.db-*
+# Local data, such as databases
+data/
 
 # Temporary
 *.tmp

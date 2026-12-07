@@ -28,9 +28,16 @@ impl Student {
     }
 }
 
-/// Opens the database file, creating it if it does not exist, and brings its schema
-/// up to date.
+/// Opens the database file, creating it and its folder if they do not exist, and
+/// brings its schema up to date.
 pub async fn open(path: &Path) -> anyhow::Result<SqlitePool> {
+    if let Some(folder) = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(folder)
+            .with_context(|| format!("creating database folder {}", folder.display()))?;
+    }
     let options = SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)

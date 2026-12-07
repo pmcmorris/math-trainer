@@ -11,8 +11,8 @@ struct Args {
     #[arg(long, default_value = "0.0.0.0:4000")]
     addr: SocketAddr,
 
-    /// SQLite database file. Created if it does not exist.
-    #[arg(long, default_value = "math-trainer.db")]
+    /// SQLite database file. Created, along with its folder, if it does not exist.
+    #[arg(long, default_value = "data/math-trainer.db")]
     database: PathBuf,
 
     #[command(subcommand)]
