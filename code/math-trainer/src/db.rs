@@ -176,10 +176,14 @@ pub struct Answered<'a> {
     /// Whether any wrong key was pressed for the question.
     pub mistake: bool,
     pub points: u32,
+    /// Milliseconds of practice the question credits to its session: its elapsed time,
+    /// up to the question's limit.
+    pub practice_ms: f64,
 }
 
-/// Records an answered question and extends its session to now. A question that is
-/// already recorded for the session, such as from a resent request, is not recorded again.
+/// Records an answered question, adds its practice time to its session, and extends the
+/// session to now. A question that is already recorded for the session, such as from a
+/// resent request, is not recorded or credited again.
 pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>) -> sqlx::Result<()> {
     let Answered {
         question: asked,
@@ -187,10 +191,11 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>) -> sqlx::Re
         elapsed_ms,
         mistake,
         points,
+        practice_ms,
     } = answered;
     let now = now_ms();
     let mut tx = db.begin().await?;
-    sqlx::query(
+    let inserted = sqlx::query(
         "INSERT INTO answers \
          (session_id, question_number, op, x, y, answer, elapsed_ms, mistake, points, answered_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
@@ -208,11 +213,21 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>) -> sqlx::Re
     .bind(now)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("UPDATE practice_sessions SET ended_at = MAX(ended_at, ?) WHERE id = ?")
-        .bind(now)
-        .bind(asked.session_id)
-        .execute(&mut *tx)
-        .await?;
+    let credited = if inserted.rows_affected() == 1 {
+        practice_ms.round() as i64
+    } else {
+        0
+    };
+    sqlx::query(
+        "UPDATE practice_sessions \
+         SET ended_at = MAX(ended_at, ?), practice_ms = practice_ms + ? \
+         WHERE id = ?",
+    )
+    .bind(now)
+    .bind(credited)
+    .bind(asked.session_id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await
 }
 
@@ -259,7 +274,7 @@ pub struct AnswerTotals {
 #[derive(Debug, Default, PartialEq)]
 pub struct Stats {
     pub totals: AnswerTotals,
-    /// Milliseconds from the start of each session to its last answer, added up.
+    /// Milliseconds of practice credited by answered questions, each up to its limit.
     pub practice_ms: i64,
     /// Sessions in which at least one question was answered.
     pub sessions: i64,
@@ -311,7 +326,7 @@ pub async fn student_stats(db: &SqlitePool, student_id: &str) -> sqlx::Result<St
     .await?;
     let sessions: SessionTotals = sqlx::query_as(
         "SELECT \
-             COALESCE(SUM(s.ended_at - s.started_at), 0) AS practice_ms, \
+             COALESCE(SUM(s.practice_ms), 0) AS practice_ms, \
              COUNT(s.id) AS sessions, \
              COUNT(DISTINCT date(s.started_at / 1000, 'unixepoch', 'localtime')) AS days, \
              CAST(julianday(date('now', 'localtime')) \
@@ -408,6 +423,7 @@ mod tests {
             elapsed_ms,
             mistake,
             points: if mistake { 0 } else { 4 },
+            practice_ms: elapsed_ms.min(10_000.0),
         }
     }
 
@@ -484,7 +500,8 @@ mod tests {
         assert_eq!(stats.sessions, 2);
         assert_eq!(stats.days, 1);
         assert_eq!(stats.days_since_last, Some(0));
-        assert!(stats.practice_ms >= 0);
+        // Each question's practice time counts once, even when its answer is resent.
+        assert_eq!(stats.practice_ms, 6000);
         let mut lessons = stats.lessons;
         lessons.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(

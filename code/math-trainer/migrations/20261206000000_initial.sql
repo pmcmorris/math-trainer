@@ -21,8 +21,11 @@ CREATE TABLE practice_sessions (
     student_id TEXT NOT NULL REFERENCES students (id) ON DELETE CASCADE,
     lesson_slug TEXT NOT NULL,
     started_at INTEGER NOT NULL,
-    -- Moved forward with every answer, so practice time is `ended_at - started_at`.
+    -- Moved forward with every answer.
     ended_at INTEGER NOT NULL,
+    -- Milliseconds of practice, added to with every answer: the time spent on the
+    -- question, up to a limit per question, so idle time is not counted.
+    practice_ms INTEGER NOT NULL DEFAULT 0 CHECK (practice_ms >= 0),
     CHECK (ended_at >= started_at)
 ) STRICT;
 

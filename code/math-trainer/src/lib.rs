@@ -342,6 +342,16 @@ const SHOW_ANSWER_FOR: Duration = Duration::from_millis(400);
 /// How long a wrong key stays on screen, in red, before the box is cleared.
 const SHOW_WRONG_FOR: Duration = Duration::from_millis(100);
 
+/// The most practice time a question credits for each digit of its answer, so time
+/// spent idle on a question does not count as practice.
+const MAX_PRACTICE_PER_DIGIT_MS: f64 = 5000.0;
+
+/// Practice time credited for a question answered in `elapsed_ms` milliseconds:
+/// the time taken, up to the limit for an answer with `digits` digits.
+fn practice_for(elapsed_ms: f64, digits: usize) -> f64 {
+    elapsed_ms.min(MAX_PRACTICE_PER_DIGIT_MS * digits as f64)
+}
+
 /// Points for a correct answer with no mistakes, by how long it took in milliseconds
 /// to type all of its digits. The time limits grow with the number of digits.
 fn points_for(elapsed_ms: f64, digits: usize) -> u32 {
@@ -1176,6 +1186,7 @@ async fn lesson_key(
                 elapsed_ms: state.elapsed,
                 mistake: state.mistake,
                 points,
+                practice_ms: practice_for(state.elapsed, expected.len()),
             };
             db::record_answer(&db, &answered).await?;
         } else if !correct && printable {
@@ -1518,6 +1529,29 @@ mod tests {
             .unwrap_or_else(|err| panic!("{:#}", err.0))
             .into_string();
         assert!(page.contains("isn't recorded"), "{page}");
+    }
+
+    #[test]
+    fn practice_time_is_limited_per_answer_digit() {
+        assert_eq!(practice_for(3_000.0, 1), 3_000.0);
+        assert_eq!(practice_for(7_000.0, 1), 5_000.0);
+        assert_eq!(practice_for(7_000.0, 2), 7_000.0);
+        assert_eq!(practice_for(60_000.0, 2), 10_000.0);
+        assert_eq!(practice_for(60_000.0, 3), 15_000.0);
+    }
+
+    #[tokio::test]
+    async fn idle_time_on_a_question_is_not_practice_time() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let session = Some(db::start_session(&db, "erin", "mul-times-7").await.unwrap());
+        // 56 has two answer boxes, so the question credits at most 10 seconds.
+        let mut last = key_press(session, "5", "6", false);
+        last.0.elapsed = 60_000.0;
+        assert_eq!(press(&db, signed_in("erin"), last).await, StatusCode::OK);
+        let stats = db::student_stats(&db, "erin").await.unwrap();
+        assert_eq!(stats.practice_ms, 10_000);
+        assert_eq!(stats.totals.mean_ms, Some(60_000.0));
     }
 
     #[test]
