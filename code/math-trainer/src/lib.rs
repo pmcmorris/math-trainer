@@ -175,13 +175,13 @@ fn weak_facts_view(advice: &advice::Advice) -> Markup {
             } @else {
                 div."fact-lists" {
                     div {
-                        h3 { "Slowest" }
+                        h3 { "Slowest, per digit" }
                         ol {
                             @for fact in &advice.slowest {
                                 li {
                                     span."fact" { (fact.label()) }
                                     span."fact-value" {
-                                        (format!("{:.1} s", fact.totals.mean_ms / 1000.0))
+                                        (format!("{:.1} s", fact.totals.mean_ms_per_digit / 1000.0))
                                     }
                                 }
                             }

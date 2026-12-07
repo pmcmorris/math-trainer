@@ -1,9 +1,10 @@
 //! Advice on what a student should practice next, from how they do on each fact: the
 //! slowest facts, the facts with the most mistakes, and the lessons that practice them.
 //!
-//! A fact answered only a few times says little, so each fact is judged as if it also had
-//! [`PRIOR_ANSWERS`] answers as good as the student's average: a fact missed 2 times out
-//! of 3 ranks below one missed 15 times out of 29.
+//! A fact is slow for its time for each digit of its answer. A fact answered only a few
+//! times says little, so mistakes, and the weakness that chooses lessons, are judged as if
+//! the fact also had [`PRIOR_ANSWERS`] answers as good as the student's average: a fact
+//! missed 2 times out of 3 ranks below one missed 15 times out of 29.
 
 use crate::{ALL_LESSONS, Lesson, Op, db};
 
@@ -125,7 +126,12 @@ pub fn advise(facts: Vec<db::FactTotals>) -> Advice {
             .filter_map(|totals| Fact::new(totals, &average))
     };
     let mut slowest: Vec<Fact> = judged().collect();
-    slowest.sort_by(|a, b| b.slowness.total_cmp(&a.slowness));
+    // By the time for each digit shown with them, so the list reads in order.
+    slowest.sort_by(|a, b| {
+        b.totals
+            .mean_ms_per_digit
+            .total_cmp(&a.totals.mean_ms_per_digit)
+    });
     slowest.truncate(LIST_LENGTH);
     let mut most_missed: Vec<Fact> = judged().filter(|fact| fact.totals.mistakes > 0).collect();
     most_missed.sort_by(|a, b| b.missing.total_cmp(&a.missing));
@@ -238,7 +244,6 @@ mod tests {
             y,
             answers,
             mistakes,
-            mean_ms: ms_per_digit * 2.0,
             mean_ms_per_digit: ms_per_digit,
         }
     }

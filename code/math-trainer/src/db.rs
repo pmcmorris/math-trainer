@@ -401,11 +401,9 @@ pub struct FactTotals {
     pub answers: i64,
     /// Answers with a wrong key.
     pub mistakes: i64,
-    /// Mean milliseconds to answer, counting each answer as at most the practice time it
+    /// Mean milliseconds to answer for each digit of the answer, which compares facts with
+    /// answers of different lengths. Each answer counts as at most the practice time it
     /// can credit, so a student who looks away does not mark a fact as slow.
-    pub mean_ms: f64,
-    /// Mean milliseconds to answer for each digit of the answer, capped as `mean_ms` is,
-    /// which compares facts with answers of different lengths.
     pub mean_ms_per_digit: f64,
 }
 
@@ -422,7 +420,6 @@ pub async fn fact_totals(
              CASE WHEN a.op IN ('+', '*') THEN MAX(a.x, a.y) ELSE a.y END AS y, \
              COUNT(*) AS answers, \
              SUM(a.mistake) AS mistakes, \
-             AVG(MIN(a.elapsed_ms, ?3 * length(CAST(a.answer AS TEXT)))) AS mean_ms, \
              AVG(MIN(a.elapsed_ms / length(CAST(a.answer AS TEXT)), ?3)) AS mean_ms_per_digit \
          FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
          WHERE s.student_id = ?1 AND s.started_at >= ?2 \
@@ -501,7 +498,6 @@ mod tests {
                     y: 7,
                     answers: 1,
                     mistakes: 0,
-                    mean_ms: 10000.0,
                     mean_ms_per_digit: 5000.0,
                 },
                 FactTotals {
@@ -510,7 +506,6 @@ mod tests {
                     y: 8,
                     answers: 2,
                     mistakes: 1,
-                    mean_ms: 3000.0,
                     mean_ms_per_digit: 1500.0,
                 },
             ]
