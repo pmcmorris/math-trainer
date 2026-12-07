@@ -1,4 +1,5 @@
 mod advice;
+mod chart;
 mod db;
 mod simulate;
 
@@ -341,6 +342,7 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
             }
             @if let Some(days) = &period.days {
                 h2."period-heading" { "Practice Frequency" }
+                (daily_charts(days))
                 div."wide" {
                     table."lesson-stats"."practice-days" {
                         thead {
@@ -403,27 +405,72 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
     }
 }
 
-/// A day's date as shown, such as `Mon, Dec 7`.
-fn day_label(day: &db::DayTotals) -> String {
+/// Charts of a period's points, questions and accuracy on each day, oldest first.
+fn daily_charts(days: &[db::DayTotals]) -> Markup {
+    // A week's days are labeled by weekday; longer runs by date, as fewer are labeled.
+    let by_weekday = days.len() <= 7;
+    let points = |value: fn(&db::DayTotals) -> f64| -> Vec<chart::Point> {
+        days.iter()
+            .rev()
+            .map(|day| {
+                let (weekday, date) = day_parts(day)
+                    .map(|(weekday, month, day_of_month)| {
+                        (weekday.to_string(), format!("{month} {day_of_month}"))
+                    })
+                    .unwrap_or_else(|| (day.date.clone(), day.date.clone()));
+                chart::Point {
+                    day: day_label(day),
+                    axis_label: if by_weekday { weekday } else { date },
+                    value: (day.questions > 0).then(|| value(day)),
+                }
+            })
+            .collect()
+    };
+    html! {
+        div."charts" {
+            figure {
+                figcaption { "Points" }
+                (chart::bars("Points per day", &points(|day| day.points as f64), "points"))
+            }
+            figure {
+                figcaption { "Questions" }
+                (chart::bars(
+                    "Questions per day",
+                    &points(|day| day.questions as f64),
+                    "questions",
+                ))
+            }
+            figure {
+                figcaption { "Accuracy" }
+                (chart::percent_line(
+                    "Accuracy per day",
+                    &points(|day| (day.clean as f64 * 100.0 / day.questions as f64).round()),
+                ))
+            }
+        }
+    }
+}
+
+/// A day's weekday, month and day of the month, such as `Mon`, `Dec` and 7, if its date
+/// can be read.
+fn day_parts(day: &db::DayTotals) -> Option<(&'static str, &'static str, u32)> {
     const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let weekday = usize::try_from(day.weekday)
-        .ok()
-        .and_then(|weekday| WEEKDAYS.get(weekday));
+    let weekday = WEEKDAYS.get(usize::try_from(day.weekday).ok()?)?;
     // The date is `YYYY-MM-DD`.
-    let month = day
-        .date
-        .get(5..7)
-        .and_then(|month| month.parse::<usize>().ok())
-        .and_then(|month| MONTHS.get(month.checked_sub(1)?));
-    let day_of_month = day.date.get(8..10).and_then(|d| d.parse::<u32>().ok());
-    match (weekday, month, day_of_month) {
-        (Some(weekday), Some(month), Some(day_of_month)) => {
-            format!("{weekday}, {month} {day_of_month}")
-        }
-        _ => day.date.clone(),
+    let month: usize = day.date.get(5..7)?.parse().ok()?;
+    let month = MONTHS.get(month.checked_sub(1)?)?;
+    let day_of_month = day.date.get(8..10)?.parse().ok()?;
+    Some((weekday, month, day_of_month))
+}
+
+/// A day's date as shown, such as `Mon, Dec 7`.
+fn day_label(day: &db::DayTotals) -> String {
+    match day_parts(day) {
+        Some((weekday, month, day_of_month)) => format!("{weekday}, {month} {day_of_month}"),
+        None => day.date.clone(),
     }
 }
 
@@ -2089,6 +2136,7 @@ mod tests {
             weekday,
             practice_ms: 0,
             questions: 0,
+            clean: 0,
             points: 0,
         };
         assert_eq!(day_label(&day("2026-12-07", 1)), "Mon, Dec 7");

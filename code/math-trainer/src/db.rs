@@ -383,6 +383,8 @@ pub struct DayTotals {
     /// Milliseconds of practice credited by the day's answers.
     pub practice_ms: i64,
     pub questions: i64,
+    /// Questions answered without any wrong key.
+    pub clean: i64,
     pub points: i64,
 }
 
@@ -401,9 +403,11 @@ pub async fn daily_totals(
              SELECT date(s.started_at / 1000, 'unixepoch', 'localtime') AS date, \
                  SUM(s.practice_ms) AS practice_ms, \
                  SUM(q.questions) AS questions, \
+                 SUM(q.clean) AS clean, \
                  SUM(q.points) AS points \
              FROM practice_sessions s \
-             JOIN (SELECT session_id, COUNT(*) AS questions, SUM(points) AS points \
+             JOIN (SELECT session_id, COUNT(*) AS questions, \
+                       SUM(mistake = 0) AS clean, SUM(points) AS points \
                    FROM answers GROUP BY session_id) q ON q.session_id = s.id \
              WHERE s.student_id = ?1 AND s.started_at >= ?2 \
              GROUP BY 1 \
@@ -418,6 +422,7 @@ pub async fn daily_totals(
              CAST(strftime('%w', d.date) AS INTEGER) AS weekday, \
              COALESCE(p.practice_ms, 0) AS practice_ms, \
              COALESCE(p.questions, 0) AS questions, \
+             COALESCE(p.clean, 0) AS clean, \
              COALESCE(p.points, 0) AS points \
          FROM days d LEFT JOIN practiced p ON p.date = d.date \
          WHERE d.date IS NOT NULL \
@@ -527,19 +532,21 @@ mod tests {
         let db = open_in_memory().await.unwrap();
         add_student(&db, "erin", "Erin").await.unwrap();
         assert!(daily_totals(&db, "erin", 0).await.unwrap().is_empty());
-        // Two sessions 3 days ago and one today, an hour into each day.
+        // Two sessions 3 days ago and one today, an hour into each day, two answers in
+        // each; today's first answer has a mistake.
         let three_days_ago = start_of_day(&db, 3).await.unwrap() + HOUR;
         let today = start_of_day(&db, 0).await.unwrap();
-        for (at, elapsed_ms) in [
-            (three_days_ago, 2000.0),
-            (three_days_ago + HOUR, 3000.0),
-            (today, 4000.0),
+        for (at, elapsed_ms, first_mistake) in [
+            (three_days_ago, 2000.0, false),
+            (three_days_ago + HOUR, 3000.0, false),
+            (today, 4000.0, true),
         ] {
             let session = start_session(&db, "erin", "mul-times-7", at).await.unwrap();
             for number in 1..=2 {
+                let mistake = first_mistake && number == 1;
                 record_answer(
                     &db,
-                    &answered(asked(session, number, 7, number as u8), elapsed_ms, false),
+                    &answered(asked(session, number, 7, number as u8), elapsed_ms, mistake),
                     at,
                 )
                 .await
@@ -547,14 +554,19 @@ mod tests {
             }
         }
         let days = daily_totals(&db, "erin", 0).await.unwrap();
-        let summary: Vec<(i64, i64, i64)> = days
+        let summary: Vec<(i64, i64, i64, i64)> = days
             .iter()
-            .map(|day| (day.practice_ms, day.questions, day.points))
+            .map(|day| (day.practice_ms, day.questions, day.clean, day.points))
             .collect();
         // Newest first: today, two days off, then the day with two sessions.
         assert_eq!(
             summary,
-            [(8000, 2, 8), (0, 0, 0), (0, 0, 0), (10_000, 4, 16)]
+            [
+                (8000, 2, 1, 4),
+                (0, 0, 0, 0),
+                (0, 0, 0, 0),
+                (10_000, 4, 4, 16)
+            ]
         );
         let date: String = sqlx::query_scalar("SELECT date('now', 'localtime')")
             .fetch_one(&db)

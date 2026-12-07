@@ -1,0 +1,262 @@
+//! Charts of values over a run of days, drawn as SVG on the server. Each day has a slot
+//! along the bottom, oldest on the left. Colors come from the site's CSS, and each bar or
+//! point has a title the browser shows on hover.
+
+use maud::{Markup, html};
+
+/// The chart's size in SVG units. It scales to the width of the page, keeping its shape.
+const WIDTH: f64 = 480.0;
+const HEIGHT: f64 = 170.0;
+
+/// Room around the plot for the value labels on the left and the day labels below.
+const LEFT: f64 = 46.0;
+const RIGHT: f64 = 6.0;
+const TOP: f64 = 10.0;
+const BOTTOM: f64 = 30.0;
+
+/// Day labels shown at most along the bottom, so they do not crowd: enough for each day
+/// of a week.
+const MAX_DAY_LABELS: usize = 7;
+
+/// One day's value in a chart.
+pub struct Point {
+    /// The day, as shown in the hover title, such as `Sun, Dec 6`.
+    pub day: String,
+    /// The day, as shown along the bottom, such as `Sun` or `Dec 6`.
+    pub axis_label: String,
+    /// The day's value, or none for a day without practice.
+    pub value: Option<f64>,
+}
+
+/// A bar for each day, from zero; days without a value have no bar. Each bar's title is
+/// its day and value, followed by `unit`, such as `563 points`.
+pub fn bars(name: &str, points: &[Point], unit: &str) -> Markup {
+    let most = points
+        .iter()
+        .filter_map(|point| point.value)
+        .fold(0.0, f64::max);
+    let top = nice_ceiling(most);
+    let frame = Frame {
+        days: points.len(),
+        low: 0.0,
+        high: top,
+    };
+    let ticks = if top / 2.0 == (top / 2.0).round() {
+        vec![0.0, top / 2.0, top]
+    } else {
+        vec![0.0, top]
+    };
+    let width = frame.slot() * 0.7;
+    html! {
+        svg."chart" viewBox=(format!("0 0 {WIDTH} {HEIGHT}")) role="img" aria-label=(name) {
+            (frame.axes(&ticks, points, |value| value.to_string()))
+            @for (i, point) in points.iter().enumerate() {
+                @if let Some(value) = point.value {
+                    @let y = frame.y(value);
+                    rect."bar"
+                        x=(round(frame.x(i) - width / 2.0))
+                        y=(round(y))
+                        width=(round(width))
+                        height=(round(frame.y(0.0) - y))
+                    {
+                        title { (point.day) ": " (value) " " (unit) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A line through each day's percentage, with a dot on each day, broken across days
+/// without a value. The scale runs up to 100%, from 50% or lower if a value is lower.
+pub fn percent_line(name: &str, points: &[Point]) -> Markup {
+    let least = points
+        .iter()
+        .filter_map(|point| point.value)
+        .fold(50.0, f64::min);
+    let frame = Frame {
+        days: points.len(),
+        low: (least / 10.0).floor() * 10.0,
+        high: 100.0,
+    };
+    let ticks = [frame.low, (frame.low + 100.0) / 2.0, 100.0];
+    // Each run of days with values is a separate stroke of the line.
+    let mut path = String::new();
+    let mut drawing = false;
+    for (i, point) in points.iter().enumerate() {
+        match point.value {
+            Some(value) => {
+                let command = if drawing { 'L' } else { 'M' };
+                path.push_str(&format!(
+                    "{command}{} {} ",
+                    round(frame.x(i)),
+                    round(frame.y(value))
+                ));
+                drawing = true;
+            }
+            None => drawing = false,
+        }
+    }
+    html! {
+        svg."chart" viewBox=(format!("0 0 {WIDTH} {HEIGHT}")) role="img" aria-label=(name) {
+            (frame.axes(&ticks, points, |value| format!("{value}%")))
+            path."line" d=(path.trim_end()) {}
+            @for (i, point) in points.iter().enumerate() {
+                @if let Some(value) = point.value {
+                    circle."dot" cx=(round(frame.x(i))) cy=(round(frame.y(value))) r="3.5" {
+                        title { (point.day) ": " (format!("{value:.0}%")) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where a chart's days and values fall in the plot.
+struct Frame {
+    days: usize,
+    /// The values at the bottom and top of the plot.
+    low: f64,
+    high: f64,
+}
+
+impl Frame {
+    /// The width of each day's slot.
+    fn slot(&self) -> f64 {
+        (WIDTH - LEFT - RIGHT) / self.days.max(1) as f64
+    }
+
+    /// The middle of day `i`'s slot.
+    fn x(&self, i: usize) -> f64 {
+        LEFT + self.slot() * (i as f64 + 0.5)
+    }
+
+    fn y(&self, value: f64) -> f64 {
+        let share = (value - self.low) / (self.high - self.low);
+        HEIGHT - BOTTOM - share * (HEIGHT - TOP - BOTTOM)
+    }
+
+    /// Grid lines at `ticks`, labeled on the left, and day labels along the bottom. With
+    /// more days than fit, every few days are labeled, counting back from the last, and
+    /// every other one of those is `minor`, for the page to hide where space is short.
+    fn axes(&self, ticks: &[f64], points: &[Point], label: impl Fn(f64) -> String) -> Markup {
+        let every = points.len().div_ceil(MAX_DAY_LABELS).max(1);
+        html! {
+            @for &tick in ticks {
+                @let y = round(self.y(tick));
+                line."grid" x1=(LEFT) x2=(WIDTH - RIGHT) y1=(y) y2=(y) {}
+                text x=(LEFT - 6.0) y=(y) text-anchor="end" dominant-baseline="middle" {
+                    (label(tick))
+                }
+            }
+            @for (i, point) in points.iter().enumerate() {
+                @let from_last = points.len() - 1 - i;
+                @if from_last.is_multiple_of(every) {
+                    @let minor = points.len() > MAX_DAY_LABELS && (from_last / every) % 2 == 1;
+                    text.minor[minor] x=(round(self.x(i))) y=(HEIGHT - 4.0) text-anchor="middle" {
+                        (point.axis_label)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The smallest of 1, 2, 2.5, 3, 4, 5, 6 or 8 times a power of ten that is at least
+/// `value`, so the top of a scale is a round number not far above it; 1 for nothing above
+/// zero.
+fn nice_ceiling(value: f64) -> f64 {
+    if value <= 0.0 {
+        return 1.0;
+    }
+    let power = 10f64.powf(value.log10().floor());
+    [1.0, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0]
+        .into_iter()
+        .map(|step| step * power)
+        .find(|&top| top >= value)
+        .unwrap_or(10.0 * power)
+}
+
+/// A coordinate to one decimal place, which is plenty for the chart's size and keeps the
+/// SVG short.
+fn round(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn points(values: &[Option<f64>]) -> Vec<Point> {
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, &value)| Point {
+                day: format!("Day {i}"),
+                axis_label: format!("D{i}"),
+                value,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn scales_end_on_round_numbers() {
+        assert_eq!(nice_ceiling(0.0), 1.0);
+        assert_eq!(nice_ceiling(7.0), 8.0);
+        assert_eq!(nice_ceiling(10.0), 10.0);
+        assert_eq!(nice_ceiling(18.0), 20.0);
+        assert_eq!(nice_ceiling(236.0), 250.0);
+        assert_eq!(nice_ceiling(563.0), 600.0);
+        assert_eq!(nice_ceiling(900.0), 1000.0);
+        assert_eq!(nice_ceiling(420.0), 500.0);
+    }
+
+    #[test]
+    fn days_without_practice_have_no_bar() {
+        let chart = bars(
+            "Points",
+            &points(&[Some(200.0), None, Some(500.0)]),
+            "points",
+        )
+        .0;
+        assert_eq!(chart.matches("<rect").count(), 2);
+        assert!(chart.contains("<title>Day 2: 500 points</title>"));
+        assert!(chart.contains(r#"aria-label="Points""#));
+    }
+
+    #[test]
+    fn lines_break_across_days_without_practice() {
+        let chart = percent_line(
+            "Accuracy",
+            &points(&[Some(80.0), Some(90.0), None, Some(85.0)]),
+        )
+        .0;
+        // Two strokes: the first two days, then the last.
+        let path = chart
+            .split(r#"d=""#)
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        assert_eq!(path.matches('M').count(), 2);
+        assert_eq!(path.matches('L').count(), 1);
+        assert_eq!(chart.matches("<circle").count(), 3);
+        assert!(chart.contains("<title>Day 3: 85%</title>"));
+    }
+
+    #[test]
+    fn only_some_days_are_labeled_when_there_are_many() {
+        let many = points(&[Some(1.0); 30]);
+        let chart = bars("Points", &many, "points").0;
+        // Every 5th day, counting back from the last.
+        assert!(chart.contains(">D29</text>") && chart.contains(">D24</text>"));
+        assert!(!chart.contains(">D28</text>"));
+        // Every other label of those can be hidden.
+        assert!(chart.contains(r#"<text class="minor" x="#));
+        assert_eq!(chart.matches(r#"class="minor""#).count(), 3);
+        // Each day of a week is labeled.
+        let week = bars("Points", &points(&[Some(1.0); 7]), "points").0;
+        assert!((0..7).all(|i| week.contains(&format!(">D{i}</text>"))));
+    }
+}

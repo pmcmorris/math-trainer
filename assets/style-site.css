@@ -100,6 +100,33 @@ main {
 .weak-facts h2,
 .period-heading { font-size: 1.25rem; font-weight: 600; }
 .period-heading { margin-top: 2rem; }
+/* Charts of practice on each day, stacked, each as wide as the lesson buttons. */
+.charts {
+    display: grid;
+    gap: 1.25rem;
+    width: min(32rem, 100%);
+    margin: 0 auto 1.5rem;
+}
+.charts figure { margin: 0; }
+.charts figcaption {
+    margin-bottom: 0.25rem;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    text-align: left;
+}
+.chart { display: block; width: 100%; height: auto; overflow: visible; }
+.chart text { fill: var(--text-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.chart .grid { stroke: var(--border); }
+.chart .bar { fill: var(--accent); }
+.chart .bar:hover,
+.chart .dot:hover { opacity: 0.75; }
+.chart .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+.chart .dot { fill: var(--accent); }
+/* Charts shrink with narrow screens, text included, so their text is set larger there. */
+@media (max-width: 30rem) {
+    .chart text { font-size: 18px; }
+    .chart text.minor { display: none; }
+}
 /* Days without practice in the practice frequency table. */
 .practice-days .day-off th,
 .practice-days .day-off td { color: var(--text-muted); }
