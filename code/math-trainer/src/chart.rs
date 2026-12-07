@@ -67,8 +67,9 @@ pub fn bars(name: &str, points: &[Point], unit: &str) -> Markup {
     }
 }
 
-/// A line through each day's percentage, with a dot on each day, broken across days
-/// without a value. The scale runs up to 100%, from 50% or lower if a value is lower.
+/// A line through each day's percentage, with a dot on each day. Days without a value
+/// have no dot, and the line joins the days on either side of them. The scale runs up to
+/// 100%, from 50% or lower if a value is lower.
 pub fn percent_line(name: &str, points: &[Point]) -> Markup {
     let least = points
         .iter()
@@ -80,22 +81,19 @@ pub fn percent_line(name: &str, points: &[Point]) -> Markup {
         high: 100.0,
     };
     let ticks = [frame.low, (frame.low + 100.0) / 2.0, 100.0];
-    // Each run of days with values is a separate stroke of the line.
+    // One stroke through the days with values, skipping those without.
     let mut path = String::new();
-    let mut drawing = false;
-    for (i, point) in points.iter().enumerate() {
-        match point.value {
-            Some(value) => {
-                let command = if drawing { 'L' } else { 'M' };
-                path.push_str(&format!(
-                    "{command}{} {} ",
-                    round(frame.x(i)),
-                    round(frame.y(value))
-                ));
-                drawing = true;
-            }
-            None => drawing = false,
-        }
+    for (i, value) in points
+        .iter()
+        .enumerate()
+        .filter_map(|(i, point)| Some((i, point.value?)))
+    {
+        let command = if path.is_empty() { 'M' } else { 'L' };
+        path.push_str(&format!(
+            "{command}{} {} ",
+            round(frame.x(i)),
+            round(frame.y(value))
+        ));
     }
     html! {
         svg."chart" viewBox=(format!("0 0 {WIDTH} {HEIGHT}")) role="img" aria-label=(name) {
@@ -225,13 +223,13 @@ mod tests {
     }
 
     #[test]
-    fn lines_break_across_days_without_practice() {
+    fn lines_join_across_days_without_practice() {
         let chart = percent_line(
             "Accuracy",
             &points(&[Some(80.0), Some(90.0), None, Some(85.0)]),
         )
         .0;
-        // Two strokes: the first two days, then the last.
+        // One stroke through the three days with values.
         let path = chart
             .split(r#"d=""#)
             .nth(1)
@@ -239,8 +237,8 @@ mod tests {
             .split('"')
             .next()
             .unwrap();
-        assert_eq!(path.matches('M').count(), 2);
-        assert_eq!(path.matches('L').count(), 1);
+        assert_eq!(path.matches('M').count(), 1);
+        assert_eq!(path.matches('L').count(), 2);
         assert_eq!(chart.matches("<circle").count(), 3);
         assert!(chart.contains("<title>Day 3: 85%</title>"));
     }
