@@ -175,7 +175,7 @@ fn stats_view(stats: &db::Stats) -> Markup {
             @if let Some(days) = stats.days_since_last {
                 p."note" { "Last practiced " (days_ago(days)) "." }
             }
-            div."table-scroll" {
+            div."wide" {
                 table."lesson-stats" {
                     thead {
                         tr {

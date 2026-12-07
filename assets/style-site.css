@@ -9,6 +9,8 @@
     --error: hsl(0 85% 66%);
 }
 body {
+    /* Lets content measure the page's width, less any scroll bar, in `cqw` units. */
+    container-type: inline-size;
     margin: 0;
     background: var(--bg);
     color: var(--text);
@@ -110,9 +112,16 @@ main {
     font-weight: 600;
     font-variant-numeric: tabular-nums;
 }
-.table-scroll { overflow-x: auto; }
+/* Lets its content be wider than the main column: up to the width of the page, less
+   a 1rem gutter on each side, and centered on it. Content that cannot fit even that
+   scrolls on its own, so the page never does. */
+.wide {
+    display: flex;
+    justify-content: safe center;
+    margin-inline: min(0px, calc((100% - 100cqw) / 2 + 1rem));
+    overflow-x: auto;
+}
 .lesson-stats {
-    width: 100%;
     border-collapse: collapse;
     font-variant-numeric: tabular-nums;
 }
@@ -123,10 +132,16 @@ main {
     white-space: nowrap;
     border-bottom: 1px solid var(--border);
 }
-.lesson-stats th:first-child { text-align: left; font-weight: 400; }
+/* Lesson names and headings wrap, rather than the table growing wider than the screen. */
+.lesson-stats th:first-child { text-align: left; font-weight: 400; white-space: normal; }
+.lesson-stats thead th { white-space: normal; }
 .lesson-stats thead th { color: var(--text-muted); font-size: 0.85rem; font-weight: 500; }
 @media (max-width: 30rem) {
     .stat-tiles { grid-template-columns: repeat(2, 1fr); }
+    .lesson-stats { font-size: 0.85rem; }
+    .lesson-stats thead th { font-size: 0.75rem; }
+    .lesson-stats th,
+    .lesson-stats td { padding-inline: 0.2rem; }
 }
 .lessons h2 { text-align: center; }
 /* A centered grid of small buttons, four to a row, the same width as .choices.
