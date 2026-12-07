@@ -98,7 +98,7 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
                 week: db::student_stats(&db, &student.id, db::start_of_day(&db, 6).await?).await?,
                 recent: db::student_stats(&db, &student.id, recent_start).await?,
                 days_since_last: db::days_since_practice(&db, &student.id).await?,
-                advice: advice::advise(db::fact_totals(&db, &student.id, recent_start).await?),
+                advice: student_advice(&db, &student.id).await?,
             })
         }
         _ => None,
@@ -155,26 +155,24 @@ struct Periods {
     advice: advice::Advice,
 }
 
-/// What a student should practice next: the lessons for their weakest facts, then their
-/// slowest facts and the facts they get wrong most often.
-fn advice_view(advice: &advice::Advice) -> Markup {
+/// What a registered student should practice next, from the facts they answered in the
+/// last 60 days, the longest period of statistics shown.
+async fn student_advice(db: &SqlitePool, student_id: &str) -> sqlx::Result<advice::Advice> {
+    let since = db::start_of_day(db, 59).await?;
+    Ok(advice::advise(
+        db::fact_totals(db, student_id, since).await?,
+    ))
+}
+
+/// The facts a student most needs to practice: their slowest facts and the facts they get
+/// wrong most often. The lessons for them are recommended on the lessons page.
+fn weak_facts_view(advice: &advice::Advice) -> Markup {
     html! {
-        section."practice-next" {
-            h2 { "Practice Next" }
+        section."weak-facts" {
+            h2 { "Facts to Practice" }
             @if advice.slowest.is_empty() {
                 p."note" { "Answer each fact a few times to see which ones need practice." }
             } @else {
-                ul."choices" {
-                    @for (lesson, facts) in &advice.lessons {
-                        li {
-                            // Relative to the welcome page, at the service root.
-                            a."button" href={ "lessons/" (lesson.slug) } {
-                                span."lesson-name" { (lesson.name) }
-                                span."lesson-facts" { (facts.join(", ")) }
-                            }
-                        }
-                    }
-                }
                 div."fact-lists" {
                     div {
                         h3 { "Slowest" }
@@ -253,7 +251,7 @@ fn stats_view(periods: &Periods) -> Markup {
         ),
     ];
     html! {
-        (advice_view(&periods.advice))
+        (weak_facts_view(&periods.advice))
         // The chosen period is a local signal: choosing one needs no request.
         div."stats" data-signals=r#"{"_period": "today"}"# {
             div."period-picker" role="group" aria-label="Period" {
@@ -439,6 +437,12 @@ async fn lessons(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
     let Some(student) = current_student(&db, &jar).await? else {
         return Ok(Redirect::to("./").into_response());
     };
+    // Guest practice isn't recorded, so there is nothing to advise from.
+    let advice = if student.id == db::GUEST_ID {
+        None
+    } else {
+        Some(student_advice(&db, &student.id).await?)
+    };
     Ok(page(
         Layout {
             root: "./",
@@ -449,6 +453,23 @@ async fn lessons(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
         },
         html! {
             div."lessons" {
+                @if let Some(advice) = advice.as_ref().filter(|advice| !advice.lessons.is_empty()) {
+                    // The lessons for the student's weakest facts, each with those facts.
+                    section."practice-next" {
+                        h2 { "Practice Next" }
+                        ul."choices" {
+                            @for (lesson, facts) in &advice.lessons {
+                                li {
+                                    // Relative to the lessons page, which has no trailing slash.
+                                    a."button" href={ "lessons/" (lesson.slug) } {
+                                        span."lesson-name" { (lesson.name) }
+                                        span."lesson-facts" { (facts.join(", ")) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 @for section in Section::ALL {
                     @let lessons: Vec<&Lesson> = ALL_LESSONS
                         .iter()
