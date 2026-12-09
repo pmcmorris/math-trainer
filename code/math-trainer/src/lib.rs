@@ -675,7 +675,7 @@ async fn lessons(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
 }
 
 /// How long a correct answer stays on screen before the next question.
-const SHOW_ANSWER_FOR: Duration = Duration::from_millis(400);
+const SHOW_ANSWER_FOR: Duration = Duration::from_millis(300);
 
 /// How long a wrong key stays on screen, in red, before the box is cleared.
 const SHOW_WRONG_FOR: Duration = Duration::from_millis(100);
@@ -923,28 +923,11 @@ impl Kind {
     }
 }
 
-/// The chance that a question asked right after the same question is discarded.
-const DISCARD_REPEAT: f64 = 0.8;
-
-/// The chance that a question asked right after the same question with x and y
-/// swapped is discarded, for ops where swapping them gives the same answer.
-const DISCARD_SWAPPED: f64 = 0.5;
-
-/// The chance that `question` is discarded when it would be asked right after `previous`.
-fn discard_chance(previous: Question, question: Question) -> f64 {
-    let swapped = Question {
-        x: previous.y,
-        y: previous.x,
-        ..previous
-    };
-    if question == previous {
-        DISCARD_REPEAT
-    } else if question == swapped && matches!(question.op, Op::Add | Op::Multiply) {
-        DISCARD_SWAPPED
-    } else {
-        0.0
-    }
-}
+/// The chance that a question with the same answer as the question before it is
+/// discarded for another. This covers asking the same question again, swapping its x
+/// and y (3 × 4 after 4 × 3), and other questions that share its answer (2 + 5 after
+/// 6 + 1).
+const DISCARD_SAME_ANSWER: f64 = 0.8;
 
 /// A heading the lessons page groups lessons under.
 #[derive(Clone, Copy, PartialEq)]
@@ -1252,12 +1235,16 @@ impl Lesson {
         self.kinds[rand::random_range(0..self.kinds.len())].random_question()
     }
 
-    /// Picks the question to ask after `previous`. A question that repeats the previous
-    /// one, or swaps its x and y, is often discarded for another, so repeats are rare.
+    /// Picks the question to ask after `previous`. A question with the same answer as
+    /// `previous` is often discarded for another (see [`DISCARD_SAME_ANSWER`]), so
+    /// consecutive questions rarely share an answer.
     fn next_question(&self, previous: Question) -> Question {
+        let previous_answer = self.answer(previous.op, previous.x, previous.y);
         loop {
             let question = self.random_question();
-            if !rand::random_bool(discard_chance(previous, question)) {
+            let same_answer = previous_answer.is_some()
+                && self.answer(question.op, question.x, question.y) == previous_answer;
+            if !(same_answer && rand::random_bool(DISCARD_SAME_ANSWER)) {
                 return question;
             }
         }
@@ -2149,12 +2136,12 @@ mod tests {
 
     #[test]
     fn practice_time_is_limited_per_answer_digit() {
-        // Each answer also credits the 400 ms it is shown for.
-        assert_eq!(practice_for(3_000.0, 1), 3_400.0);
-        assert_eq!(practice_for(7_000.0, 1), 5_400.0);
-        assert_eq!(practice_for(7_000.0, 2), 7_400.0);
-        assert_eq!(practice_for(60_000.0, 2), 10_400.0);
-        assert_eq!(practice_for(60_000.0, 3), 15_400.0);
+        // Each answer also credits the 300 ms it is shown for.
+        assert_eq!(practice_for(3_000.0, 1), 3_300.0);
+        assert_eq!(practice_for(7_000.0, 1), 5_300.0);
+        assert_eq!(practice_for(7_000.0, 2), 7_300.0);
+        assert_eq!(practice_for(60_000.0, 2), 10_300.0);
+        assert_eq!(practice_for(60_000.0, 3), 15_300.0);
     }
 
     #[tokio::test]
@@ -2172,7 +2159,7 @@ mod tests {
         last.0.elapsed = 60_000.0;
         assert_eq!(press(&db, signed_in("erin"), last).await, StatusCode::OK);
         let stats = db::student_stats(&db, "erin", 0).await.unwrap();
-        assert_eq!(stats.practice_ms, 10_400);
+        assert_eq!(stats.practice_ms, 10_300);
         assert_eq!(stats.totals.mean_ms, Some(60_000.0));
     }
 
@@ -2244,33 +2231,20 @@ mod tests {
     }
 
     #[test]
-    fn repeated_and_swapped_questions_are_often_discarded() {
-        let q = |op, x, y| Question { op, x, y };
-        assert_eq!(
-            discard_chance(q(Op::Multiply, 7, 8), q(Op::Multiply, 7, 8)),
-            0.8
-        );
-        assert_eq!(
-            discard_chance(q(Op::Multiply, 7, 8), q(Op::Multiply, 8, 7)),
-            0.5
-        );
-        assert_eq!(discard_chance(q(Op::Add, 3, 4), q(Op::Add, 4, 3)), 0.5);
-        // A question with x and y the same is a repeat, not a swap.
-        assert_eq!(discard_chance(q(Op::Add, 4, 4), q(Op::Add, 4, 4)), 0.8);
-        // Swapping changes the answer for subtraction and division.
-        assert_eq!(
-            discard_chance(q(Op::Subtract, 4, 3), q(Op::Subtract, 3, 4)),
-            0.0
-        );
-        assert_eq!(
-            discard_chance(q(Op::Divide, 8, 4), q(Op::Divide, 4, 8)),
-            0.0
-        );
-        assert_eq!(
-            discard_chance(q(Op::Multiply, 7, 8), q(Op::Multiply, 7, 9)),
-            0.0
-        );
-        assert_eq!(discard_chance(q(Op::Multiply, 7, 8), q(Op::Add, 7, 8)), 0.0);
+    fn questions_rarely_share_the_previous_answer() {
+        // Adding single digits without carrying has 55 questions with only 10 answers,
+        // so about 1 in 8 random questions would share the answer of the one before.
+        // Discarding 80% of those brings that to about 1 in 35.
+        let lesson = find_lesson("add-single-no-carry").unwrap();
+        let answer = |q: Question| lesson.answer(q.op, q.x, q.y).unwrap();
+        let mut previous = lesson.random_question();
+        let mut same = 0;
+        for _ in 0..10_000 {
+            let question = lesson.next_question(previous);
+            same += usize::from(answer(question) == answer(previous));
+            previous = question;
+        }
+        assert!(same < 500, "{same} shared answers in 10000 questions");
     }
 
     #[test]

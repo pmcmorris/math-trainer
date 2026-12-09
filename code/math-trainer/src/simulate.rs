@@ -397,7 +397,7 @@ mod tests {
         assert_eq!(db::days_since_practice(&db, "erin").await.unwrap(), Some(2));
         // Answers to times 7 have at most 2 digits, so each credits at most 10 seconds,
         // plus the time the answer is shown.
-        assert!(stats.practice_ms > 0 && stats.practice_ms <= 30 * 10_400);
+        assert!(stats.practice_ms > 0 && stats.practice_ms <= 30 * 10_300);
         assert_eq!(stats.lessons.len(), 1);
         assert_eq!(stats.lessons[0].0, "mul-times-7");
     }
@@ -418,7 +418,7 @@ mod tests {
         let limit = LESSON_PRACTICE_MS as i64;
         assert!(stats.practice_ms >= limit, "{}", stats.practice_ms);
         // Each answer to times 7 credits at most 10 seconds, plus the time it is shown.
-        assert!(stats.practice_ms < limit + 10_400, "{}", stats.practice_ms);
+        assert!(stats.practice_ms < limit + 10_300, "{}", stats.practice_ms);
     }
 
     #[tokio::test]
