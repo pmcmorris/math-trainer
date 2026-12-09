@@ -177,7 +177,7 @@ pub struct Answered<'a> {
     pub mistake: bool,
     pub points: u32,
     /// Milliseconds of practice the question credits to its session: its elapsed time,
-    /// up to the question's limit.
+    /// up to the question's limit, plus the time its answer is shown.
     pub practice_ms: f64,
 }
 

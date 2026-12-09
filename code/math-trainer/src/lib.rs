@@ -689,9 +689,11 @@ const LESSON_PRACTICE_MS: f64 = 2.0 * 60.0 * 1000.0;
 const MAX_PRACTICE_PER_DIGIT_MS: f64 = 5000.0;
 
 /// Practice time credited for a question answered in `elapsed_ms` milliseconds:
-/// the time taken, up to the limit for an answer with `digits` digits.
+/// the time taken, up to the limit for an answer with `digits` digits, plus the time
+/// the answer is shown before the next question, so a lesson lasts about as long as
+/// its practice time on the clock.
 fn practice_for(elapsed_ms: f64, digits: usize) -> f64 {
-    elapsed_ms.min(MAX_PRACTICE_PER_DIGIT_MS * digits as f64)
+    elapsed_ms.min(MAX_PRACTICE_PER_DIGIT_MS * digits as f64) + SHOW_ANSWER_FOR.as_millis() as f64
 }
 
 /// Points for a correct answer with no mistakes, by how long it took in milliseconds
@@ -2147,11 +2149,12 @@ mod tests {
 
     #[test]
     fn practice_time_is_limited_per_answer_digit() {
-        assert_eq!(practice_for(3_000.0, 1), 3_000.0);
-        assert_eq!(practice_for(7_000.0, 1), 5_000.0);
-        assert_eq!(practice_for(7_000.0, 2), 7_000.0);
-        assert_eq!(practice_for(60_000.0, 2), 10_000.0);
-        assert_eq!(practice_for(60_000.0, 3), 15_000.0);
+        // Each answer also credits the 400 ms it is shown for.
+        assert_eq!(practice_for(3_000.0, 1), 3_400.0);
+        assert_eq!(practice_for(7_000.0, 1), 5_400.0);
+        assert_eq!(practice_for(7_000.0, 2), 7_400.0);
+        assert_eq!(practice_for(60_000.0, 2), 10_400.0);
+        assert_eq!(practice_for(60_000.0, 3), 15_400.0);
     }
 
     #[tokio::test]
@@ -2163,12 +2166,13 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        // 56 has two answer boxes, so the question credits at most 10 seconds.
+        // 56 has two answer boxes, so the question credits at most 10 seconds, plus the
+        // time the answer is shown.
         let mut last = key_press(session, "5", "6", false);
         last.0.elapsed = 60_000.0;
         assert_eq!(press(&db, signed_in("erin"), last).await, StatusCode::OK);
         let stats = db::student_stats(&db, "erin", 0).await.unwrap();
-        assert_eq!(stats.practice_ms, 10_000);
+        assert_eq!(stats.practice_ms, 10_400);
         assert_eq!(stats.totals.mean_ms, Some(60_000.0));
     }
 
