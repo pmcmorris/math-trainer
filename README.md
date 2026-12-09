@@ -26,6 +26,7 @@ cargo run --bin math-trainer
 To run the server and have it automatically restart on code changes:
 
 ```
+cargo binstall watchexec-cli
 watchexec --restart -e rs,toml,js,css,sql -- cargo run --bin math-trainer
 ```
 
