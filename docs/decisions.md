@@ -44,3 +44,10 @@ Persistent data, such as students, progress, statistics, and practice sessions, 
 - Schema changes are made with `sqlx` migrations that run when the server starts.
 - Backups use the SQLite backup API, `VACUUM INTO`, or a streaming tool such as Litestream, never a plain copy of the database file while the server is running.
 - Revisit this decision, most likely in favor of PostgreSQL, if the service must run as more than one instance or across more than one host.
+
+### Judge mastery per fact against fixed speed goals
+A student's mastery of a lesson is worked out from their recent answers to each of its facts, not stored and not tracked per lesson.
+- Facts are shared between lessons, so practice in any lesson counts toward every lesson that asks the same fact.
+- Mastery is measured against fixed speeds rather than the student's own average, so a lesson can be achieved; the student's average is still used to pick their weakest facts.
+- Each student's speed goal comes from their age and how far they have advanced, so it is worked out rather than set by hand.
+- Lessons are recommended, never locked.

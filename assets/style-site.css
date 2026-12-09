@@ -7,6 +7,15 @@
     --text-muted: hsl(215 20% 65%);
     --accent: hsl(212 95% 65%);
     --error: hsl(0 85% 66%);
+    /* Levels a lesson can reach, from learning to the fastest speed. */
+    --learning: hsl(38 92% 60%);
+    --accurate: hsl(200 70% 58%);
+    --bronze: hsl(26 60% 52%);
+    --silver: hsl(215 15% 76%);
+    --gold: hsl(46 95% 56%);
+    --platinum: hsl(180 55% 82%);
+    /* A lesson at the student's speed goal. */
+    --done: hsl(145 60% 50%);
 }
 /* Set here as well as on the body, since the body's container query below stops its
    background from filling the window below a short page. */
@@ -275,3 +284,70 @@ button,
 }
 button:hover,
 .button:hover { border-color: var(--accent); }
+/* Text for screen readers only. */
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+/* The student's speed goal on the lessons page, with a key to the marks on the lessons. */
+.goal { margin-bottom: 1.5rem; text-align: center; }
+.goal p { margin: 0.25rem 0; }
+.goal .note { font-size: 0.9rem; }
+.goal-badge { display: inline-flex; align-items: center; gap: 0.35rem; }
+.goal-badge .badge { width: 0.9rem; height: 0.9rem; }
+.legend {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.25rem 1rem;
+    margin: 0.75rem auto 0;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+}
+.legend li { display: flex; align-items: center; gap: 0.35rem; margin: 0; }
+.section-progress {
+    margin: -0.5rem 0 0.75rem;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    text-align: center;
+}
+/* A lesson's level, as a colored dot, then a bar of how close it is to the speed goal. */
+.lesson-progress { display: flex; align-items: center; gap: 0.35rem; margin-top: 0.4rem; }
+.tiles .lesson-progress { padding-inline: 0.5rem; }
+.badge {
+    flex: none;
+    box-sizing: border-box;
+    width: 0.7rem;
+    height: 0.7rem;
+    border: 1.5px solid var(--border);
+    border-radius: 50%;
+}
+.badge.learning { border-color: var(--learning); }
+.badge.accurate { background: var(--accurate); border-color: var(--accurate); }
+.badge.bronze { background: var(--bronze); border-color: var(--bronze); }
+.badge.silver { background: var(--silver); border-color: var(--silver); }
+.badge.gold { background: var(--gold); border-color: var(--gold); }
+.badge.platinum {
+    background: var(--platinum);
+    border-color: var(--platinum);
+    box-shadow: 0 0 0.35rem var(--platinum);
+}
+.bar {
+    flex: 1;
+    height: 0.35rem;
+    overflow: hidden;
+    background: var(--border);
+    border-radius: 1rem;
+}
+.bar .fill { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.mark { flex: none; font-size: 0.8rem; line-height: 1; }
+.mark.done { color: var(--done); }
+.mark.review { color: var(--learning); }
+.lesson.at-goal { border-color: var(--done); }
+.lesson.at-goal .fill { background: var(--done); }
+/* A lesson due for review keeps its level, faded until it is practiced again. */
+.lesson.review-due .badge { opacity: 0.45; }

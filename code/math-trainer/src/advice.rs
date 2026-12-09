@@ -39,13 +39,7 @@ impl Fact {
     /// Reads a fact's totals, if they name a valid fact, and compares it with the
     /// student's average.
     fn new(totals: db::FactTotals, average: &Average) -> Option<Self> {
-        let op = match totals.op.as_str() {
-            "+" => Op::Add,
-            "-" => Op::Subtract,
-            "*" => Op::Multiply,
-            "/" => Op::Divide,
-            _ => return None,
-        };
+        let op = Op::from_signal(&totals.op)?;
         let answers = totals.answers as f64;
         let judged = |total: f64, average: f64| {
             (total + PRIOR_ANSWERS * average) / (answers + PRIOR_ANSWERS) / average

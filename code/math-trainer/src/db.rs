@@ -119,6 +119,48 @@ pub async fn add_student(db: &SqlitePool, id: &str, name: &str) -> anyhow::Resul
     }
 }
 
+/// Records the year and month a student was born, which sets the speed goal they start
+/// with.
+pub async fn set_birth_month(
+    db: &SqlitePool,
+    id: &str,
+    year: u16,
+    month: u8,
+) -> anyhow::Result<()> {
+    if !(1..=12).contains(&month) {
+        bail!("a month is from 1 to 12");
+    }
+    let updated = sqlx::query("UPDATE students SET birth_year = ?, birth_month = ? WHERE id = ?")
+        .bind(year)
+        .bind(month)
+        .bind(id)
+        .execute(db)
+        .await
+        .context("setting birth month")?
+        .rows_affected();
+    if updated == 0 {
+        bail!("there is no student with the id `{id}`");
+    }
+    Ok(())
+}
+
+/// A student's age in whole years, in the server's time zone, if their birth month is
+/// known. Ages are counted in months, so a student turns a year older at the start of
+/// their birth month.
+pub async fn student_age(db: &SqlitePool, id: &str) -> sqlx::Result<Option<u32>> {
+    let months: Option<i64> = sqlx::query_scalar(
+        "SELECT CAST(strftime('%Y', 'now', 'localtime') AS INTEGER) * 12 \
+             + CAST(strftime('%m', 'now', 'localtime') AS INTEGER) \
+             - (birth_year * 12 + birth_month) \
+         FROM students WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?
+    .flatten();
+    Ok(months.and_then(|months| u32::try_from(months / 12).ok()))
+}
+
 /// Starts a practice session for a student on a lesson at time `at`, returning its id.
 pub async fn start_session(
     db: &SqlitePool,
@@ -523,6 +565,68 @@ pub async fn fact_totals(
     .await
 }
 
+/// The slugs of the lessons a student has answered questions in, over all time.
+pub async fn practiced_lessons(db: &SqlitePool, student_id: &str) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT s.lesson_slug FROM practice_sessions s \
+         WHERE s.student_id = ? AND EXISTS (SELECT 1 FROM answers a WHERE a.session_id = s.id) \
+         ORDER BY 1",
+    )
+    .bind(student_id)
+    .fetch_all(db)
+    .await
+}
+
+/// One of a student's most recent answers to a fact, for judging how well they know it.
+#[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
+pub struct RecentAnswer {
+    /// The op's ASCII value: `+`, `-`, `*` or `/`.
+    pub op: String,
+    /// The smaller number first for addition and multiplication, as in [`FactTotals`].
+    pub x: i64,
+    pub y: i64,
+    /// Milliseconds to answer for each digit of the answer, up to the practice time it can
+    /// credit, as in [`FactTotals`].
+    pub ms_per_digit: f64,
+    /// Whether a wrong key was pressed.
+    pub mistake: bool,
+    /// When it was answered, in Unix milliseconds.
+    pub answered_at: i64,
+}
+
+/// A student's `count` most recent answers to each fact they answered, over all time,
+/// newest first within each fact.
+pub async fn recent_answers(
+    db: &SqlitePool,
+    student_id: &str,
+    count: u32,
+) -> sqlx::Result<Vec<RecentAnswer>> {
+    sqlx::query_as(
+        "WITH facts AS ( \
+             SELECT a.id, a.op, \
+                 CASE WHEN a.op IN ('+', '*') THEN MIN(a.x, a.y) ELSE a.x END AS x, \
+                 CASE WHEN a.op IN ('+', '*') THEN MAX(a.x, a.y) ELSE a.y END AS y, \
+                 MIN(a.elapsed_ms / length(CAST(a.answer AS TEXT)), ?3) AS ms_per_digit, \
+                 a.mistake, a.answered_at \
+             FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
+             WHERE s.student_id = ?1 \
+         ) \
+         SELECT op, x, y, ms_per_digit, mistake, answered_at FROM ( \
+             SELECT *, ROW_NUMBER() OVER ( \
+                 PARTITION BY op, x, y ORDER BY answered_at DESC, id DESC \
+             ) AS recent \
+             FROM facts \
+         ) \
+         WHERE recent <= ?2 \
+         ORDER BY op, x, y, recent",
+    )
+    .bind(student_id)
+    .bind(count)
+    .bind(crate::MAX_PRACTICE_PER_DIGIT_MS)
+    .fetch_all(db)
+    .await
+}
+
 /// The current time in Unix milliseconds, as times are stored.
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -533,6 +637,27 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn ages_come_from_birth_months() {
+        let db = open_in_memory().await.unwrap();
+        add_student(&db, "erin", "Erin").await.unwrap();
+        assert_eq!(student_age(&db, "erin").await.unwrap(), None);
+        // Born this month eight years ago, so eight from the start of the month.
+        let (year, month): (i64, i64) = sqlx::query_as(
+            "SELECT CAST(strftime('%Y', 'now', 'localtime') AS INTEGER), \
+                 CAST(strftime('%m', 'now', 'localtime') AS INTEGER)",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        set_birth_month(&db, "erin", (year - 8) as u16, month as u8)
+            .await
+            .unwrap();
+        assert_eq!(student_age(&db, "erin").await.unwrap(), Some(8));
+        assert!(set_birth_month(&db, "nobody", 2016, 4).await.is_err());
+        assert!(set_birth_month(&db, "erin", 2016, 13).await.is_err());
+    }
 
     #[tokio::test]
     async fn added_students_are_found_and_listed_by_name() {

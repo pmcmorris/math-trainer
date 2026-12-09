@@ -1,6 +1,7 @@
 mod advice;
 mod chart;
 mod db;
+mod mastery;
 mod simulate;
 
 use std::borrow::Cow;
@@ -26,7 +27,7 @@ use serde_json::json;
 use sqlx::SqlitePool;
 
 use db::Student;
-pub use db::{add_student, open as open_database};
+pub use db::{add_student, open as open_database, set_birth_month};
 pub use simulate::{HardFact, Practice, Simulated, simulate_lesson};
 
 /// Name of the cookie that identifies the current student.
@@ -636,11 +637,14 @@ async fn lessons(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
     let Some(student) = current_student(&db, &jar).await? else {
         return Ok(Redirect::to("./").into_response());
     };
-    // Guest practice isn't recorded, so there is nothing to advise from.
-    let advice = if student.id == db::GUEST_ID {
-        None
+    // Guest practice isn't recorded, so there is nothing to advise or judge from.
+    let (advice, progress) = if student.id == db::GUEST_ID {
+        (None, None)
     } else {
-        Some(student_advice(&db, &student.id).await?)
+        (
+            Some(student_advice(&db, &student.id).await?),
+            Some(student_progress(&db, &student.id).await?),
+        )
     };
     Ok(page(
         Layout {
@@ -669,22 +673,31 @@ async fn lessons(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
                         }
                     }
                 }
+                @if let Some(progress) = &progress {
+                    (goal_view(progress.goal))
+                }
                 @for section in Section::ALL {
                     @let lessons: Vec<&Lesson> = ALL_LESSONS
                         .iter()
                         .filter(|lesson| lesson.section == section)
                         .collect();
+                    @let at_goal = progress.as_ref().map(|progress| {
+                        lessons.iter().filter(|lesson| progress.of(lesson).at_goal()).count()
+                    });
+                    @let total = lessons.len();
                     @let (tiles, wide): (Vec<&Lesson>, Vec<&Lesson>) =
                         lessons.into_iter().partition(|lesson| lesson.tile);
                     section {
                         h2 { (section.name()) }
+                        @if let Some(at_goal) = at_goal {
+                            p."section-progress" { (at_goal) " of " (total) " at your goal" }
+                        }
                         // Tiles come first, in a grid, then the full-width buttons.
                         @for (class, lessons) in [("tiles", tiles), ("choices", wide)] {
                             @if !lessons.is_empty() {
                                 ul class=(class) {
                                     @for lesson in lessons {
-                                        // Relative to the lessons page, which has no trailing slash.
-                                        li { a."button" href={ "lessons/" (lesson.slug) } { (lesson.label) } }
+                                        li { (lesson_button(lesson, progress.as_ref())) }
                                     }
                                 }
                             }
@@ -695,6 +708,84 @@ async fn lessons(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
         },
     )
     .into_response())
+}
+
+/// How well a registered student knows each lesson, from all their practice.
+async fn student_progress(db: &SqlitePool, student_id: &str) -> sqlx::Result<mastery::Progress> {
+    Ok(mastery::progress(
+        db::recent_answers(db, student_id, mastery::RECENT_ANSWERS).await?,
+        &db::practiced_lessons(db, student_id).await?,
+        db::student_age(db, student_id).await?,
+        db::now_ms(),
+    ))
+}
+
+/// The student's speed goal, at the top of the lessons page, with a key to the marks on
+/// the lesson buttons.
+fn goal_view(goal: mastery::Speed) -> Markup {
+    let level = mastery::Level::Fluent(goal);
+    html! {
+        section."goal" {
+            p {
+                "Your speed goal: "
+                span."goal-badge" { span class={ "badge " (level.class()) } {} strong { (goal.name()) } }
+            }
+            p."note" {
+                "Fill a lesson's bar by answering its facts correctly in "
+                (format!("{:.2}", goal.ms_per_digit() / 1000.0).trim_end_matches('0'))
+                " seconds or less for each digit."
+            }
+            ul."legend" aria-label="Key" {
+                li { span."badge learning" {} "Learning" }
+                li { span."badge accurate" {} "Accurate" }
+                @for speed in mastery::Speed::ALL {
+                    li { span class={ "badge " (mastery::Level::Fluent(speed).class()) } {} (speed.name()) }
+                }
+                li { span."mark done" { "✓" } "At your goal" }
+                li { span."mark review" { "↻" } "Time to review" }
+            }
+        }
+    }
+}
+
+/// A lesson's button on the lessons page. For a registered student it also shows the
+/// level they have reached on it, a bar of how close it is to their speed goal, and
+/// whether it is at their goal or due for review.
+fn lesson_button(lesson: &Lesson, progress: Option<&mastery::Progress>) -> Markup {
+    let Some(progress) = progress else {
+        // Relative to the lessons page, which has no trailing slash.
+        return html! { a."button" href={ "lessons/" (lesson.slug) } { (lesson.label) } };
+    };
+    let lesson_progress = progress.of(lesson);
+    let goal = progress.goal.name();
+    let percent = (lesson_progress.toward_goal * 100.0).floor();
+    let mut status = format!("{}.", lesson_progress.level.name());
+    if lesson_progress.at_goal() {
+        status.push_str(&format!(" At your {goal} goal."));
+    } else if lesson_progress.level > mastery::Level::NotStarted {
+        status.push_str(&format!(" {percent}% of the way to {goal}."));
+    }
+    if lesson_progress.review_due {
+        status.push_str(" Time to review.");
+    }
+    html! {
+        a.button.lesson."at-goal"[lesson_progress.at_goal()]."review-due"[lesson_progress.review_due]
+            href={ "lessons/" (lesson.slug) }
+            title=(status)
+        {
+            span."lesson-label" { (lesson.label) }
+            span."lesson-progress" aria-hidden="true" {
+                span class={ "badge " (lesson_progress.level.class()) } {}
+                span."bar" { span."fill" style={ "width: " (percent) "%" } {} }
+                @if lesson_progress.at_goal() {
+                    span."mark done" { "✓" }
+                } @else if lesson_progress.review_due {
+                    span."mark review" { "↻" }
+                }
+            }
+            span."visually-hidden" { (status) }
+        }
+    }
 }
 
 /// How long a correct answer stays on screen before the next question.
@@ -735,7 +826,7 @@ fn points_for(elapsed_ms: f64, digits: usize) -> u32 {
 /// The kind of arithmetic a question asks for.
 ///
 /// Signals carry a plain ASCII value (`+`, `-`); the page maps it to the symbol it shows.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 enum Op {
     #[serde(rename = "+")]
     Add,
@@ -758,6 +849,11 @@ impl Op {
             Op::Multiply => "*",
             Op::Divide => "/",
         }
+    }
+
+    /// The op for a value sent in signals or stored, such as `*`.
+    fn from_signal(signal: &str) -> Option<Op> {
+        Op::ALL.into_iter().find(|op| op.signal() == signal)
     }
 
     /// The symbol shown on the page.
@@ -2289,6 +2385,46 @@ mod tests {
         };
         assert_eq!(accuracy(&totals), "67%");
         assert_eq!(mean_time(&totals), "1.2 s");
+    }
+
+    async fn lessons_page(db: &SqlitePool, student_id: &str) -> String {
+        let jar = CookieJar::new().add(Cookie::new(STUDENT_COOKIE, student_id.to_string()));
+        let response = lessons(State(db.clone()), jar)
+            .await
+            .unwrap_or_else(|err| panic!("{:#}", err.0));
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(body.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_lessons_page_shows_progress_toward_the_speed_goal() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let practice = Practice {
+            questions: Some(200),
+            days_ago: 0,
+            minutes_ago: 0,
+            mistake_rate: 0.0,
+            seconds_per_digit: 0.6,
+            slow_facts: Vec::new(),
+            missed_facts: Vec::new(),
+        };
+        simulate_lesson(&db, "erin", Some("mul-times-7"), &practice)
+            .await
+            .unwrap();
+        let page = lessons_page(&db, "erin").await;
+        // Erin's age is not known, so her goal starts at Bronze, which times 7 reaches.
+        assert!(page.contains("Your speed goal"), "{page}");
+        assert!(page.contains("At your Bronze goal."), "{page}");
+        assert!(page.contains("1 of 12 at your goal"), "{page}");
+        assert!(page.contains(r#"title="Not started.""#), "{page}");
+
+        // The guest's practice is not recorded, so there is no progress to show.
+        let page = lessons_page(&db, db::GUEST_ID).await;
+        assert!(!page.contains("Your speed goal"), "{page}");
+        assert!(!page.contains("lesson-progress"), "{page}");
     }
 
     #[tokio::test]

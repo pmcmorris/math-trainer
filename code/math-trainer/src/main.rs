@@ -27,6 +27,19 @@ enum Command {
         id: String,
         /// Name shown on the site.
         name: String,
+        /// Year and month the student was born, such as `2016-04`, which sets the speed
+        /// goal they start with.
+        #[arg(long, value_name = "YYYY-MM")]
+        born: Option<BirthMonth>,
+    },
+    /// Records the year and month a registered student was born, which sets the speed goal
+    /// they start with.
+    SetBirthMonth {
+        /// Id of the student.
+        id: String,
+        /// Year and month the student was born, such as `2016-04`.
+        #[arg(value_name = "YYYY-MM")]
+        born: BirthMonth,
     },
     /// Records a simulated lesson for a student, as if they had practiced it on the site,
     /// to try out statistics.
@@ -62,6 +75,28 @@ enum Command {
     },
 }
 
+/// A year and month, written `YYYY-MM`.
+#[derive(Clone, Copy)]
+struct BirthMonth {
+    year: u16,
+    month: u8,
+}
+
+impl std::str::FromStr for BirthMonth {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let invalid = || format!("`{text}` is not a year and month such as 2016-04");
+        let (year, month) = text.split_once('-').ok_or_else(invalid)?;
+        let year: u16 = year.parse().map_err(|_| invalid())?;
+        let month: u8 = month.parse().map_err(|_| invalid())?;
+        if !(1900..=9999).contains(&year) || !(1..=12).contains(&month) {
+            return Err(invalid());
+        }
+        Ok(BirthMonth { year, month })
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
@@ -89,9 +124,19 @@ async fn main() -> anyhow::Result<()> {
 /// Runs a command other than serving the site.
 async fn run(db: &sqlx::SqlitePool, command: Command) -> anyhow::Result<()> {
     match command {
-        Command::AddStudent { id, name } => {
+        Command::AddStudent { id, name, born } => {
             math_trainer::add_student(db, &id, &name).await?;
+            if let Some(born) = born {
+                math_trainer::set_birth_month(db, &id, born.year, born.month).await?;
+            }
             println!("added student {name} ({id})");
+        }
+        Command::SetBirthMonth { id, born } => {
+            math_trainer::set_birth_month(db, &id, born.year, born.month).await?;
+            println!(
+                "set {id}'s birth month to {:04}-{:02}",
+                born.year, born.month
+            );
         }
         Command::SimulateLesson {
             student,

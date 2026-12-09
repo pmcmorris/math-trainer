@@ -14,8 +14,8 @@ fi
 rm -f data/math-trainer.db data/math-trainer.db-shm data/math-trainer.db-wal
 
 cargo build --quiet --bin math-trainer
-for student in "patrick Patrick" "erin Erin" "orion Orion" "loxley Loxley"; do
-    # Word splitting gives the id and name as separate arguments.
-    # shellcheck disable=SC2086
-    ./target/debug/math-trainer add-student $student
+# Each student's id, name and birth month, which sets the speed goal they start with.
+for student in "patrick Patrick 2016-03" "erin Erin 2018-09" "orion Orion 2020-01" "loxley Loxley 2014-05"; do
+    read -r id name born <<< "$student"
+    ./target/debug/math-trainer add-student "$id" "$name" --born "$born"
 done
