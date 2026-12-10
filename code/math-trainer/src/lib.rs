@@ -118,7 +118,7 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
                 h1 { "Welcome to Math Trainer" }
                 @if let Some(student) = &student {
                     p { "Welcome back, " (student.name) "!" }
-                    p { a href="skills" { "Choose a skill" } }
+                    p { a href="skills" { "Practice a skill" } }
                     @match &stats {
                         Some(stats) => (stats_view(stats)),
                         None => p."note" { "Practice as a guest isn't recorded." },
@@ -656,7 +656,6 @@ async fn skills(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Response
         },
         html! {
             div."skills" {
-                h2 { "Skills" }
                 ul."choices" {
                     @for skill in Skill::ALL {
                         li { (skill_button(skill, progress.as_ref())) }

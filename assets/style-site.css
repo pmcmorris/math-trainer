@@ -254,7 +254,6 @@ main {
     .exercise-stats th,
     .exercise-stats td { padding-inline: 0.2rem; }
 }
-.skills h2,
 .exercises h2 { text-align: center; }
 /* A skill's button on the skills page: its name, then how many of its exercises are at
    the student's speed goal, as a count and a bar. */
