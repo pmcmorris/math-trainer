@@ -6,6 +6,16 @@ This document provides the high-level design of the application
 
 TODO
 
+## Answering Questions
+
+A lesson asks 20 questions, and is complete once the last is answered or failed; a bar under the question shows how many are done.
+Practice time is still recorded for statistics, but does not decide when a lesson ends.
+
+Answer digits are typed one at a time, in the op's typing order; a wrong key is shown briefly in red and costs the question its points.
+So that pressing every key until one is right earns nothing, a question allows `floor(digits × 1.5) + 1` wrong keys: 2 for a one-digit answer, 4 for two digits, 5 for three.
+The next wrong key fails the question: the card turns red, the correct answer fills the boxes in green, no keys are taken, and after 2 seconds the next question is asked.
+A failed question earns no points and no practice time, and is recorded as an answer with a mistake, so the fact still counts against the student; for speed it counts as the slowest an answer can be.
+
 ## Progress and Mastery
 
 Students need to see which lessons they have mastered, which need more work, and what to practice next.

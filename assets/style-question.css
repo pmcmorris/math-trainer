@@ -56,6 +56,13 @@
 }
 .answer.active { border-color: var(--accent); }
 .answer.wrong { color: var(--error); }
+/* A question failed by too many wrong keys, while its correct answer is shown. */
+.card.failed {
+    background: hsl(0 45% 16%);
+    border-color: var(--error);
+}
+/* The correct answer, shown in green on the red card. */
+.card.failed .answer { color: var(--done); border-color: var(--done); }
 /* How much of the lesson's practice time has been earned. */
 .lesson-progress {
     display: block;

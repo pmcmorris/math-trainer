@@ -794,9 +794,19 @@ const SHOW_ANSWER_FOR: Duration = Duration::from_millis(300);
 /// How long a wrong key stays on screen, in red, before the box is cleared.
 const SHOW_WRONG_FOR: Duration = Duration::from_millis(100);
 
-/// The practice time a lesson lasts for: once its answers have earned this much, in
-/// milliseconds, the lesson is complete.
-const LESSON_PRACTICE_MS: f64 = 2.0 * 60.0 * 1000.0;
+/// How long the correct answer to a failed question stays on screen before the next
+/// question.
+const SHOW_FAILED_FOR: Duration = Duration::from_secs(2);
+
+/// The wrong keys a question with an answer of `digits` digits allows. One more fails
+/// the question, so pressing keys until one is right earns nothing.
+fn max_errors(digits: usize) -> u32 {
+    (digits as u32 * 3 / 2) + 1
+}
+
+/// The questions a lesson asks: once this many are answered or failed, the lesson is
+/// complete.
+const LESSON_QUESTIONS: u32 = 20;
 
 /// The most practice time a question credits for each digit of its answer, so time
 /// spent idle on a question does not count as practice.
@@ -1484,11 +1494,15 @@ async fn lesson(
         "question": 1,
         "askedAt": 0,
         "mistake": false,
+        // Wrong keys pressed for this question, and whether that is more than it allows,
+        // which fails it: its answer is shown in red and no keys are taken.
+        "errors": 0,
+        "failed": false,
         "score": 0,
         "lastAward": "",
-        // Milliseconds of practice time earned in the lesson so far, and whether it has
-        // reached the lesson's length, which completes the lesson.
-        "earned": 0,
+        // Questions answered or failed so far, and whether that is all the lesson's
+        // questions, which completes the lesson.
+        "answered": 0,
         "finished": false,
         // The correct digits typed so far, in typing order (see `typing_order`).
         "answer": "",
@@ -1504,12 +1518,13 @@ async fn lesson(
     let on_question = "$question !== $_timedQuestion \
         && ($_timedQuestion = $question, $askedAt = performance.now())";
     // Every key press is sent to the server, except while a request is in flight,
-    // which covers the time a correct answer or a wrong key is shown, and once the
-    // lesson is complete. The URL is relative to this page.
+    // which covers the time a correct answer, a wrong key or a failed question's answer
+    // is shown, and once the question is failed or the lesson is complete. The URL is
+    // relative to this page.
     let on_keydown = format!(
-        "$finished || $sending || @post('{}/key', {{payload: {{\
+        "$finished || $sending || $failed || @post('{}/key', {{payload: {{\
         session: $session, question: $question, op: $op, x: $x, y: $y, answer: $answer, \
-        mistake: $mistake, score: $score, earned: $earned, \
+        mistake: $mistake, errors: $errors, score: $score, \
         elapsed: performance.now() - $askedAt, \
         key: evt.key, code: evt.code, \
         shift: evt.shiftKey, ctrl: evt.ctrlKey, alt: evt.altKey, meta: evt.metaKey, \
@@ -1543,7 +1558,7 @@ async fn lesson(
             }),
         },
         html! {
-            div."card" data-show="!$finished" {
+            div."card" data-show="!$finished" "data-class:failed"="$failed" {
                 p."question-number" { "Question " span data-text="$question" { "1" } }
                 // Written vertically, like a sum on paper: x, then + and y, a bar, the answer,
                 // with the digits lined up in tens and ones columns. The tens column is
@@ -1575,9 +1590,9 @@ async fn lesson(
                     }
                 }
                 progress."lesson-progress"
-                    max=(LESSON_PRACTICE_MS)
+                    max=(LESSON_QUESTIONS)
                     value="0"
-                    "data-attr:value"="$earned"
+                    "data-attr:value"="$answered"
                     aria-label="Lesson progress"
                 {}
             }
@@ -1609,10 +1624,24 @@ const LESSON_SUMMARY_ID: &str = "lesson-summary";
 /// A summary of a completed lesson's answers: a chart of the digits per second of each
 /// question, totals in tiles, then the facts to work on, from the student's speed `goal`.
 fn lesson_summary(lesson: &Lesson, answers: &[db::SessionAnswer], goal: mastery::Speed) -> Markup {
-    let digits = |answer: &db::SessionAnswer| answer.answer.to_string().len();
+    // Failed questions earn no practice time and type no digits, so they count as no
+    // speed at all, and are left out of the time an answer takes on average.
+    let digits = |answer: &db::SessionAnswer| {
+        if answer.failed {
+            0
+        } else {
+            answer.answer.to_string().len()
+        }
+    };
     // Practice time counts each answer up to its limit, so a pause does not make a
     // question look slow.
-    let practice_ms = |answer: &db::SessionAnswer| practice_for(answer.elapsed_ms, digits(answer));
+    let practice_ms = |answer: &db::SessionAnswer| {
+        if answer.failed {
+            0.0
+        } else {
+            practice_for(answer.elapsed_ms, digits(answer))
+        }
+    };
     let points: Vec<chart::Point> = answers
         .iter()
         .map(|answer| chart::Point {
@@ -1621,13 +1650,14 @@ fn lesson_summary(lesson: &Lesson, answers: &[db::SessionAnswer], goal: mastery:
             value: Some(digits(answer) as f64 * 1000.0 / practice_ms(answer).max(1.0)),
         })
         .collect();
-    let questions = answers.len() as i64;
+    let answered: Vec<&db::SessionAnswer> =
+        answers.iter().filter(|answer| !answer.failed).collect();
     let totals = db::AnswerTotals {
-        questions,
+        questions: answers.len() as i64,
         clean: answers.iter().filter(|answer| !answer.mistake).count() as i64,
         points: answers.iter().map(|answer| answer.points).sum(),
-        mean_ms: (questions > 0).then(|| {
-            answers.iter().map(|answer| answer.elapsed_ms).sum::<f64>() / questions as f64
+        mean_ms: (!answered.is_empty()).then(|| {
+            answered.iter().map(|answer| answer.elapsed_ms).sum::<f64>() / answered.len() as f64
         }),
     };
     let total_digits: usize = answers.iter().map(digits).sum();
@@ -1757,11 +1787,11 @@ struct KeyPress {
     answer: String,
     /// Whether a wrong key has been pressed for this question.
     mistake: bool,
+    /// Wrong keys pressed for this question so far.
+    #[serde(default)]
+    errors: u32,
     // Score state
     score: u32,
-    /// Milliseconds of practice time earned in the lesson before this key press.
-    #[serde(default)]
-    earned: f64,
     /// Milliseconds from the question appearing to this key press, measured by the browser.
     elapsed: f64,
     // Key press state
@@ -1795,10 +1825,13 @@ fn session_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>,
 /// A correct digit is added to the answer; once the answer is complete it is shown
 /// briefly with the points it earned, then a new question is sent. Any other printable
 /// character is shown briefly in red in the next answer box, then cleared, and forfeits
-/// the points for the question. Keys that aren't printable characters are ignored.
+/// the points for the question. A wrong key beyond the question's [`max_errors`] fails
+/// it instead: its correct answer is shown on a red card, it earns no points or practice
+/// time, and then a new question is sent. Keys that aren't printable characters are
+/// ignored.
 /// Completed answers and wrong keys are recorded in the page's practice session. Once
-/// the answers have earned the lesson's length of practice time, the lesson is complete
-/// and no new question is sent.
+/// [`LESSON_QUESTIONS`] questions are answered or failed, the lesson is complete and no
+/// new question is sent.
 async fn lesson_key(
     State(db): State<SqlitePool>,
     jar: CookieJar,
@@ -1824,19 +1857,25 @@ async fn lesson_key(
     if !state.elapsed.is_finite() || state.elapsed < 0.0 {
         return Ok((StatusCode::BAD_REQUEST, "invalid elapsed time").into_response());
     }
-    if !state.earned.is_finite() || state.earned < 0.0 {
-        return Ok((StatusCode::BAD_REQUEST, "invalid earned time").into_response());
+    let max_errors = max_errors(expected.len());
+    // A failed question takes no more keys.
+    if state.errors > max_errors {
+        return Ok((StatusCode::BAD_REQUEST, "question already failed").into_response());
     }
     // A complete lesson takes no more answers.
-    if state.earned >= LESSON_PRACTICE_MS {
+    if state.question > LESSON_QUESTIONS {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     let correct = state.key == next.to_string();
     let printable = is_printable(&state.key);
     let typed = format!("{}{next}", state.answer);
     let complete = correct && typed.len() == expected.len();
-    // Completed answers and wrong keys are recorded; other keys are not.
-    let recorded = complete || (!correct && printable);
+    let wrong = !correct && printable;
+    let errors = state.errors + u32::from(wrong);
+    let failed = errors > max_errors;
+    // Completed answers and wrong keys, and so failed questions, are recorded; other
+    // keys are not.
+    let recorded = complete || wrong;
     // A session is only recorded in by the student it belongs to, for its own lesson.
     // The first recorded key press of a visit starts the session, from when the page
     // showed its first question, and the page is sent its id. The guest's practice is
@@ -1865,13 +1904,16 @@ async fn lesson_key(
         }
         signals.to_string()
     };
-    let points = if state.mistake {
+    let points = if state.mistake || failed {
         0
     } else {
         points_for(state.elapsed, expected.len())
     };
-    let practice_ms = practice_for(state.elapsed, expected.len());
-    let earned = state.earned + practice_ms;
+    let practice_ms = if failed {
+        0.0
+    } else {
+        practice_for(state.elapsed, expected.len())
+    };
     if let Some(session_id) = session {
         let asked = db::Asked {
             session_id,
@@ -1880,17 +1922,7 @@ async fn lesson_key(
             x: state.x,
             y: state.y,
         };
-        if complete {
-            let answered = db::Answered {
-                question: asked,
-                answer,
-                elapsed_ms: state.elapsed,
-                mistake: state.mistake,
-                points,
-                practice_ms,
-            };
-            db::record_answer(&db, &answered, db::now_ms()).await?;
-        } else if !correct && printable {
+        if wrong {
             db::record_wrong_key(
                 &db,
                 &asked,
@@ -1901,9 +1933,22 @@ async fn lesson_key(
             )
             .await?;
         }
+        if complete || failed {
+            let answered = db::Answered {
+                question: asked,
+                answer,
+                elapsed_ms: state.elapsed,
+                mistake: state.mistake || failed,
+                failed,
+                points,
+                practice_ms,
+            };
+            db::record_answer(&db, &answered, db::now_ms()).await?;
+        }
     }
-    // A recorded lesson that this answer completes is summarized from its answers.
-    let finished = complete && earned >= LESSON_PRACTICE_MS;
+    // The lesson's last question, answered or failed, completes it. A recorded lesson is
+    // then summarized from its answers.
+    let finished = (complete || failed) && state.question >= LESSON_QUESTIONS;
     let summary = match session {
         Some(session_id) if finished => {
             let goal = student_progress(&db, &student.id).await?.goal;
@@ -1912,49 +1957,77 @@ async fn lesson_key(
         }
         _ => None,
     };
+    // The question after this one, if this key press ends it without ending the lesson.
+    let next = (!finished).then(|| {
+        let previous = Question {
+            op: state.op,
+            x: state.x,
+            y: state.y,
+        };
+        let Question { op, x, y } = lesson.next_question(previous);
+        let digits = lesson
+            .answer(op, x, y)
+            .map_or(1, |answer| answer.to_string().len());
+        json!({
+            "op": op,
+            "x": x,
+            "y": y,
+            "digits": digits,
+            "question": state.question.saturating_add(1),
+            "mistake": false,
+            "errors": 0,
+            "failed": false,
+            "answer": "",
+        })
+        .to_string()
+    });
     Ok(Sse::new(async_stream::stream! {
-        if correct {
-            if !complete {
-                yield Ok::<_, Infallible>(Event::from(PatchSignals::new(
-                    json!({ "answer": typed }).to_string(),
-                )));
-                return;
-            }
+        if correct && !complete {
+            yield Ok::<_, Infallible>(Event::from(PatchSignals::new(
+                json!({ "answer": typed }).to_string(),
+            )));
+            return;
+        }
+        if wrong && !failed {
+            yield Ok(Event::from(PatchSignals::new(with_session(
+                json!({ "wrong": state.key, "mistake": true, "errors": errors }),
+            ))));
+            tokio::time::sleep(SHOW_WRONG_FOR).await;
+            yield Ok(Event::from(PatchSignals::new(json!({ "wrong": "" }).to_string())));
+            return;
+        }
+        if !complete && !failed {
+            return;
+        }
+        // The question is over: show its answer, typed or failed, for a moment.
+        if complete {
             yield Ok(Event::from(PatchSignals::new(with_session(json!({
                 "answer": typed,
                 "score": state.score.saturating_add(points),
                 "lastAward": format!("+{points} ({} ms)", state.elapsed.floor()),
-                "earned": earned,
+                "answered": state.question,
             })))));
             tokio::time::sleep(SHOW_ANSWER_FOR).await;
-            if finished {
+        } else {
+            yield Ok(Event::from(PatchSignals::new(with_session(json!({
+                "answer": expected,
+                "wrong": "",
+                "mistake": true,
+                "errors": errors,
+                "failed": true,
+                "lastAward": "+0 (missed)",
+                "answered": state.question,
+            })))));
+            tokio::time::sleep(SHOW_FAILED_FOR).await;
+        }
+        match next {
+            Some(next) => yield Ok(Event::from(PatchSignals::new(next))),
+            None => {
                 if let Some(summary) = summary {
                     yield Ok(Event::from(PatchElements::new(summary)));
                 }
                 yield Ok(Event::from(PatchSignals::new(json!({ "finished": true }).to_string())));
-                return;
             }
-            let previous = Question { op: state.op, x: state.x, y: state.y };
-            let Question { op, x, y } = lesson.next_question(previous);
-            let digits = lesson.answer(op, x, y).map_or(1, |answer| answer.to_string().len());
-            yield Ok(Event::from(PatchSignals::new(
-                json!({
-                    "op": op,
-                    "x": x,
-                    "y": y,
-                    "digits": digits,
-                    "question": state.question.saturating_add(1),
-                    "mistake": false,
-                    "answer": "",
-                })
-                .to_string(),
-            )));
-        } else if printable {
-            yield Ok::<_, Infallible>(Event::from(PatchSignals::new(with_session(
-                json!({ "wrong": state.key, "mistake": true }),
-            ))));
-            tokio::time::sleep(SHOW_WRONG_FOR).await;
-            yield Ok(Event::from(PatchSignals::new(json!({ "wrong": "" }).to_string())));
         }
     })
     .into_response())
@@ -2143,8 +2216,8 @@ mod tests {
             question: 1,
             answer: answer.to_string(),
             mistake,
+            errors: u32::from(mistake),
             score: 0,
-            earned: 0.0,
             elapsed: 1200.0,
             key: key.to_string(),
             code: String::new(),
@@ -2154,6 +2227,66 @@ mod tests {
             meta: false,
             repeat: false,
         })
+    }
+
+    #[test]
+    fn longer_answers_allow_more_wrong_keys() {
+        assert_eq!(max_errors(1), 2);
+        assert_eq!(max_errors(2), 4);
+        assert_eq!(max_errors(3), 5);
+    }
+
+    #[tokio::test]
+    async fn too_many_wrong_keys_fail_a_question_without_points_or_time() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        // 7 × 8 = 56 has two digits, so it allows 4 wrong keys. The 4th is only shown.
+        let mut allowed = key_press(None, "", "9", true);
+        allowed.0.errors = 3;
+        let (_, events) = press_and_read(&db, signed_in("erin"), allowed).await;
+        assert!(events.contains(r#""wrong":"9""#), "{events}");
+        assert!(events.contains(r#""errors":4"#), "{events}");
+        assert!(!events.contains("failed"), "{events}");
+
+        // The 5th fails it: the answer is shown, then the next question is asked.
+        let mut failing = key_press(Some(1), "5", "9", true);
+        failing.0.errors = 4;
+        failing.0.score = 7;
+        let (_, events) = press_and_read(&db, signed_in("erin"), failing).await;
+        assert!(events.contains(r#""failed":true"#), "{events}");
+        assert!(events.contains(r#""answer":"56""#), "{events}");
+        assert!(!events.contains(r#""score""#), "{events}");
+        assert!(events.contains(r#""question":2"#), "{events}");
+        assert!(events.contains(r#""failed":false"#), "{events}");
+
+        // It is recorded as an answer with a mistake, no points and no practice time.
+        let stats = db::student_stats(&db, "erin", 0).await.unwrap();
+        assert_eq!(stats.totals.questions, 1);
+        assert_eq!(stats.totals.clean, 0);
+        assert_eq!(stats.totals.points, 0);
+        assert_eq!(stats.totals.mean_ms, None);
+        let (failed, practice_ms): (bool, i64) = sqlx::query_as(
+            "SELECT a.failed, s.practice_ms FROM answers a \
+             JOIN practice_sessions s ON s.id = a.session_id",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert!(failed);
+        assert_eq!(practice_ms, 0);
+        let wrong_keys: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM wrong_keys")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(wrong_keys, 2);
+
+        // A failed question takes no more keys.
+        let mut after = key_press(Some(1), "5", "6", true);
+        after.0.errors = 5;
+        assert_eq!(
+            press(&db, signed_in("erin"), after).await,
+            StatusCode::BAD_REQUEST
+        );
     }
 
     fn signed_in(id: &str) -> CookieJar {
@@ -2293,43 +2426,63 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lesson_is_complete_once_it_has_earned_its_practice_time() {
+    async fn a_lesson_is_complete_after_its_last_question() {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
-        // An answer that falls short of the lesson's length is followed by a new question.
+        // A question before the last is followed by a new question.
         let mut short = key_press(None, "5", "6", false);
-        short.0.earned = LESSON_PRACTICE_MS - 5_000.0;
+        short.0.question = LESSON_QUESTIONS - 1;
         let (_, events) = press_and_read(&db, signed_in("erin"), short).await;
         assert!(!events.contains("finished"), "{events}");
-        assert!(events.contains(r#""question":2"#), "{events}");
-        // An answer that reaches it completes the lesson instead.
+        assert!(
+            events.contains(&format!(r#""answered":{}"#, LESSON_QUESTIONS - 1)),
+            "{events}"
+        );
+        assert!(
+            events.contains(&format!(r#""question":{LESSON_QUESTIONS}"#)),
+            "{events}"
+        );
+        // The last completes the lesson instead.
         let mut last = key_press(Some(1), "5", "6", false);
-        last.0.question = 2;
-        last.0.earned = LESSON_PRACTICE_MS - 1_000.0;
+        last.0.question = LESSON_QUESTIONS;
         let (_, events) = press_and_read(&db, signed_in("erin"), last).await;
         assert!(events.contains(r#""finished":true"#), "{events}");
-        assert!(!events.contains(r#""question":3"#), "{events}");
+        assert!(
+            !events.contains(&format!(r#""question":{}"#, LESSON_QUESTIONS + 1)),
+            "{events}"
+        );
         // The recorded lesson's summary replaces the plain score, with a point on the
-        // chart for each of its 2 questions.
+        // chart for each of its 2 recorded questions.
         assert!(
             events.contains(r#"datastar-patch-elements"#)
                 && events.contains(r#"<div id="lesson-summary">"#),
             "{events}"
         );
         assert_eq!(events.matches("<circle").count(), 2, "{events}");
-        assert!(events.contains("<title>Question 2: "), "{events}");
         let stats = db::student_stats(&db, "erin", 0).await.unwrap();
         assert_eq!(stats.totals.questions, 2);
 
         // A complete lesson records no more answers.
         let mut after = key_press(Some(1), "5", "6", false);
-        after.0.question = 3;
-        after.0.earned = LESSON_PRACTICE_MS;
+        after.0.question = LESSON_QUESTIONS + 1;
         let (status, events) = press_and_read(&db, signed_in("erin"), after).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert!(events.is_empty(), "{events}");
         let stats = db::student_stats(&db, "erin", 0).await.unwrap();
         assert_eq!(stats.totals.questions, 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_last_question_completes_the_lesson() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let mut failing = key_press(None, "", "9", true);
+        failing.0.question = LESSON_QUESTIONS;
+        failing.0.errors = max_errors(2);
+        let (_, events) = press_and_read(&db, signed_in("erin"), failing).await;
+        assert!(events.contains(r#""failed":true"#), "{events}");
+        assert!(events.contains(r#""finished":true"#), "{events}");
+        assert!(events.contains(r#"<div id="lesson-summary">"#), "{events}");
     }
 
     #[tokio::test]
@@ -2496,6 +2649,7 @@ mod tests {
             answer: answer.into(),
             elapsed_ms,
             mistake,
+            failed: false,
             points: 1,
         }
     }

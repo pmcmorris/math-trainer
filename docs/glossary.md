@@ -11,3 +11,4 @@ Any project specific terms should be clarified here.
 | Speed | Bronze, Silver, Gold, Platinum | A limit on the time per digit of an answer that a fluent fact or lesson is answered within |
 | Speed goal | Goal | The speed a student is working toward, set by their age and raised as they advance |
 | Review due | Time to review | A lesson that is accurate or better but has not been practiced for weeks |
+| Failed question | Missed | A question that took more wrong keys than it allows; it earns no points or practice time, and its correct answer is shown in green on a red card |

@@ -217,6 +217,9 @@ pub struct Answered<'a> {
     pub elapsed_ms: f64,
     /// Whether any wrong key was pressed for the question.
     pub mistake: bool,
+    /// Whether the question was failed, by pressing more wrong keys than it allows, rather
+    /// than answered. A failed question has a mistake, no points and no practice time.
+    pub failed: bool,
     pub points: u32,
     /// Milliseconds of practice the question credits to its session: its elapsed time,
     /// up to the question's limit, plus the time its answer is shown.
@@ -232,14 +235,16 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>, at: i64) ->
         answer,
         elapsed_ms,
         mistake,
+        failed,
         points,
         practice_ms,
     } = answered;
     let mut tx = db.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO answers \
-         (session_id, question_number, op, x, y, answer, elapsed_ms, mistake, points, answered_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         (session_id, question_number, op, x, y, answer, elapsed_ms, mistake, failed, points, \
+          answered_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT (session_id, question_number) DO NOTHING",
     )
     .bind(asked.session_id)
@@ -250,6 +255,7 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>, at: i64) ->
     .bind(answer)
     .bind(elapsed_ms)
     .bind(mistake)
+    .bind(failed)
     .bind(points)
     .bind(at)
     .execute(&mut *tx)
@@ -347,7 +353,7 @@ macro_rules! answer_totals {
         "COUNT(a.id) AS questions, \
          COALESCE(SUM(a.mistake = 0), 0) AS clean, \
          COALESCE(SUM(a.points), 0) AS points, \
-         AVG(a.elapsed_ms) AS mean_ms"
+         AVG(CASE WHEN a.failed = 0 THEN a.elapsed_ms END) AS mean_ms"
     };
 }
 
@@ -508,13 +514,15 @@ pub struct SessionAnswer {
     pub answer: i64,
     pub elapsed_ms: f64,
     pub mistake: bool,
+    /// Whether the question was failed rather than answered.
+    pub failed: bool,
     pub points: i64,
 }
 
 /// A practice session's answered questions, in the order they were asked.
 pub async fn session_answers(db: &SqlitePool, session_id: i64) -> sqlx::Result<Vec<SessionAnswer>> {
     sqlx::query_as(
-        "SELECT question_number, op, x, y, answer, elapsed_ms, mistake, points \
+        "SELECT question_number, op, x, y, answer, elapsed_ms, mistake, failed, points \
          FROM answers WHERE session_id = ? ORDER BY question_number",
     )
     .bind(session_id)
@@ -537,7 +545,8 @@ pub struct FactTotals {
     pub mistakes: i64,
     /// Mean milliseconds to answer for each digit of the answer, which compares facts with
     /// answers of different lengths. Each answer counts as at most the practice time it
-    /// can credit, so a student who looks away does not mark a fact as slow.
+    /// can credit, so a student who looks away does not mark a fact as slow; a failed
+    /// answer counts as that most.
     pub mean_ms_per_digit: f64,
 }
 
@@ -554,7 +563,9 @@ pub async fn fact_totals(
              CASE WHEN a.op IN ('+', '*') THEN MAX(a.x, a.y) ELSE a.y END AS y, \
              COUNT(*) AS answers, \
              SUM(a.mistake) AS mistakes, \
-             AVG(MIN(a.elapsed_ms / length(CAST(a.answer AS TEXT)), ?3)) AS mean_ms_per_digit \
+             AVG(CASE WHEN a.failed = 1 THEN ?3 \
+                 ELSE MIN(a.elapsed_ms / length(CAST(a.answer AS TEXT)), ?3) END) \
+                 AS mean_ms_per_digit \
          FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
          WHERE s.student_id = ?1 AND s.started_at >= ?2 \
          GROUP BY a.op, \
@@ -593,7 +604,7 @@ pub struct RecentAnswer {
     pub x: i64,
     pub y: i64,
     /// Milliseconds to answer for each digit of the answer, up to the practice time it can
-    /// credit, as in [`FactTotals`].
+    /// credit, as in [`FactTotals`]; that most for a failed answer.
     pub ms_per_digit: f64,
     /// Whether a wrong key was pressed.
     pub mistake: bool,
@@ -613,7 +624,9 @@ pub async fn recent_answers(
              SELECT a.id, s.lesson_slug, a.op, \
                  CASE WHEN a.op IN ('+', '*') THEN MIN(a.x, a.y) ELSE a.x END AS x, \
                  CASE WHEN a.op IN ('+', '*') THEN MAX(a.x, a.y) ELSE a.y END AS y, \
-                 MIN(a.elapsed_ms / length(CAST(a.answer AS TEXT)), ?3) AS ms_per_digit, \
+                 CASE WHEN a.failed = 1 THEN ?3 \
+                     ELSE MIN(a.elapsed_ms / length(CAST(a.answer AS TEXT)), ?3) END \
+                     AS ms_per_digit, \
                  a.mistake, a.answered_at \
              FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
              WHERE s.student_id = ?1 \
@@ -829,6 +842,7 @@ mod tests {
             answer,
             elapsed_ms,
             mistake,
+            failed: false,
             points: if mistake { 0 } else { 4 },
             practice_ms: elapsed_ms.min(10_000.0),
         }

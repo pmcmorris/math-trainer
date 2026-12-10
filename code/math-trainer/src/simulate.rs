@@ -6,7 +6,7 @@ use anyhow::{Context, bail};
 use sqlx::SqlitePool;
 
 use crate::{
-    ALL_LESSONS, LESSON_PRACTICE_MS, Lesson, Op, Question, SHOW_ANSWER_FOR, db, find_lesson,
+    ALL_LESSONS, LESSON_QUESTIONS, Lesson, Op, Question, SHOW_ANSWER_FOR, db, find_lesson,
     points_for, practice_for, typing_order,
 };
 
@@ -205,6 +205,7 @@ pub async fn simulate_lesson(
                     answer,
                     elapsed_ms,
                     mistake,
+                    failed: false,
                     points,
                     practice_ms,
                 };
@@ -225,12 +226,9 @@ fn plan_lesson(lesson: &Lesson, practice: &Practice) -> Vec<Planned> {
     // The first question appears a moment after the page is opened.
     let mut asked_at = 1000.0;
     let mut previous = None;
-    let mut earned = 0.0;
+    let questions = practice.questions.unwrap_or(LESSON_QUESTIONS);
     let mut number = 0;
-    while practice
-        .questions
-        .map_or(earned < LESSON_PRACTICE_MS, |questions| number < questions)
-    {
+    while number < questions {
         number += 1;
         let question = match previous {
             Some(previous) => lesson.next_question(previous),
@@ -293,7 +291,6 @@ fn plan_lesson(lesson: &Lesson, practice: &Practice) -> Vec<Planned> {
             practice_ms: practice_for(elapsed_ms, digits),
             at: asked_at + elapsed_ms,
         });
-        earned += practice_for(elapsed_ms, digits);
         // The answer is shown briefly before the next question appears.
         asked_at += elapsed_ms + SHOW_ANSWER_FOR.as_millis() as f64;
     }
@@ -414,11 +411,7 @@ mod tests {
             .await
             .unwrap();
         let stats = db::student_stats(&db, "erin", 0).await.unwrap();
-        // The last answer reaches the lesson's length; the one before falls short of it.
-        let limit = LESSON_PRACTICE_MS as i64;
-        assert!(stats.practice_ms >= limit, "{}", stats.practice_ms);
-        // Each answer to times 7 credits at most 10 seconds, plus the time it is shown.
-        assert!(stats.practice_ms < limit + 10_300, "{}", stats.practice_ms);
+        assert_eq!(stats.totals.questions, i64::from(LESSON_QUESTIONS));
     }
 
     #[tokio::test]
