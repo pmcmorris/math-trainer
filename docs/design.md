@@ -86,18 +86,29 @@ Each student has a speed goal that gets faster as they get older and more advanc
 
 So that no page lists every exercise at once, which is too much to take in and too long for a small screen, exercises are chosen in two steps:
 
-- The skills page, reached from the welcome page, has a button for each skill, such as Addition or Multiplication, along with the Practice Next exercises for the student's weakest facts.
-- Each skill's page lists only that skill's exercises.
+- The skills page, reached from the welcome page, has a button for each skill, such as Addition or Multiplication.
+- Each skill's page lists only that skill's exercises, after a button for the one to practice next.
 
 For a registered student:
 
 - the skills page shows the speed goal, and on each skill how many of its exercises are at the goal;
-- a skill's page shows the speed goal with a key to the marks on the exercises, and how many of its exercises are at the goal;
+- a skill's page suggests the exercise to practice next, and shows the speed goal with a key to the marks on the exercises, and how many of its exercises are at the goal;
 - on each exercise, a colored dot for the level reached, a bar of how close the exercise is to the goal, a check mark once it is there, and a review mark when it is due.
 
 Guest practice is not recorded, so the guest sees the skills and exercises without progress.
 
 When an exercise is complete, its page leads back to its skill's page.
+
+### Practice Next
+
+Each skill's page suggests one of the skill's exercises to practice next, choosing the first of these that applies:
+
+- Weak facts: the exercise that best practices the facts the student has been slowest at or missed most in the last 14 days, compared with their own average. Each weak fact counts toward the most specific of the skill's exercises that ask it, so a weak 7 × 8 leads to Times 7 or Times 8 rather than Random multiplication, and the Mixed skill still leads to its own exercise.
+- Review: the first exercise listed that is due for review.
+- Next on the list: the first exercise listed that is not yet at the speed goal.
+
+Once every exercise of the skill is at the goal and none is due for review, nothing is suggested.
+Guest practice is not recorded, so the guest gets no suggestion.
 
 ### After an Exercise
 
@@ -108,6 +119,6 @@ After a mixed exercise, this sends a student who stumbles on 7 × 8 and 6 × 7 t
 ### Planned
 
 - A suggested path through the exercises, such as times 2, 5 and 10 before times 6 to 9, and divide by n after times n, used for recommendations without locking exercises.
-- Practice Next recommendations of three kinds: keep going on an exercise in progress, review an exercise that is due, and start the next exercise on the path.
+- A suggested path for Practice Next to follow, in place of the order exercises are listed in.
 - A fact map on the welcome page, a times table and addition grid colored by each fact's level.
 - More progress after an exercise: a level reached, or how many facts are left to the next level.

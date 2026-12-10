@@ -1,12 +1,13 @@
 //! Advice on what a student should practice next, from how they do on each fact: the
-//! slowest facts, the facts with the most mistakes, and the exercises that practice them.
+//! slowest facts, the facts with the most mistakes, and the exercise of a skill that best
+//! practices them.
 //!
 //! A fact is slow for its time for each digit of its answer. A fact answered only a few
 //! times says little, so mistakes, and the weakness that chooses exercises, are judged as if
 //! the fact also had [`PRIOR_ANSWERS`] answers as good as the student's average: a fact
 //! missed 2 times out of 3 ranks below one missed 15 times out of 29.
 
-use crate::{ALL_EXERCISES, Exercise, Op, db};
+use crate::{ALL_EXERCISES, Exercise, Op, Skill, db};
 
 /// Answers a fact needs before it is listed.
 const MIN_ANSWERS: i64 = 3;
@@ -17,11 +18,12 @@ const PRIOR_ANSWERS: f64 = 5.0;
 /// Facts in each list.
 const LIST_LENGTH: usize = 5;
 
-/// Exercises recommended at most.
+/// Exercises facts are grouped under at most.
 const EXERCISES: usize = 3;
 
 /// A fact, such as 7 × 8, with the student's totals for it and how it compares with
 /// their average.
+#[derive(Clone)]
 pub struct Fact {
     pub op: Op,
     pub x: u8,
@@ -104,9 +106,38 @@ pub struct Advice {
     /// The facts answered wrongly most often, most often first. Facts never answered
     /// wrongly are left out.
     pub most_missed: Vec<Fact>,
-    /// The exercises that best practice the facts in either list, with the facts each one
-    /// practices, weakest first.
-    pub exercises: Vec<(&'static Exercise, Vec<String>)>,
+    /// The facts in either list worse than the student's average, each once, weakest first.
+    weak: Vec<Fact>,
+}
+
+impl Advice {
+    /// The exercise of a skill that practices the most weakness among the weak facts, with
+    /// the weak facts it practices, weakest first. Each fact counts toward the most specific
+    /// of the skill's exercises that ask it, so a weak 7 × 8 leads to times 7 or times 8
+    /// rather than random multiplication; the first exercise listed wins a tie. None when
+    /// none of the skill's exercises asks a weak fact.
+    pub fn next_in(&self, skill: Skill) -> Option<(&'static Exercise, Vec<String>)> {
+        let candidates: Vec<Vec<&'static Exercise>> = self
+            .weak
+            .iter()
+            .map(|fact| most_specific_among(skill.exercises(), fact.op, fact.x, fact.y))
+            .collect();
+        let practiced = vec![false; self.weak.len()];
+        let mut best: Option<(&'static Exercise, Vec<usize>, f64)> = None;
+        for exercise in skill.exercises() {
+            let facts = facts_for(exercise, &candidates, &practiced);
+            let weakness: f64 = facts.iter().map(|&i| self.weak[i].weakness()).sum();
+            if weakness > best.as_ref().map_or(0.0, |(.., most)| *most) {
+                best = Some((exercise, facts, weakness));
+            }
+        }
+        best.map(|(exercise, facts, _)| {
+            (
+                exercise,
+                facts.iter().map(|&i| self.weak[i].label()).collect(),
+            )
+        })
+    }
 }
 
 /// Advises a student from their totals for each fact.
@@ -132,54 +163,21 @@ pub fn advise(facts: Vec<db::FactTotals>) -> Advice {
     most_missed.truncate(LIST_LENGTH);
 
     // The weak facts in either list, each once, weakest first.
-    let mut weak: Vec<&Fact> = Vec::new();
+    let mut weak: Vec<Fact> = Vec::new();
     for fact in most_missed.iter().chain(&slowest) {
         if fact.weakness() > 0.0 && !weak.iter().any(|other| other.is(fact)) {
-            weak.push(fact);
+            weak.push(fact.clone());
         }
     }
     weak.sort_by(|a, b| b.weakness().total_cmp(&a.weakness()));
-    let exercises = choose_exercises(&weak);
     Advice {
         slowest,
         most_missed,
-        exercises,
+        weak,
     }
 }
 
-/// Chooses up to [`EXERCISES`] exercises for weak facts, weakest first, with the facts each
-/// one practices. Each fact can be practiced by any of the most specific exercises that ask
-/// it; each exercise chosen is the one that practices the most weakness among the facts not
-/// yet practiced by an earlier one.
-fn choose_exercises(weak: &[&Fact]) -> Vec<(&'static Exercise, Vec<String>)> {
-    let candidates: Vec<Vec<&'static Exercise>> = weak
-        .iter()
-        .map(|fact| most_specific_exercises(fact.op, fact.x, fact.y))
-        .collect();
-    let mut practiced = vec![false; weak.len()];
-    let mut chosen = Vec::new();
-    while chosen.len() < EXERCISES {
-        // The first exercise listed wins a tie, so the choice does not depend on chance.
-        let mut best: Option<(&'static Exercise, Vec<usize>, f64)> = None;
-        for exercise in ALL_EXERCISES {
-            let facts = facts_for(exercise, &candidates, &practiced);
-            let weakness: f64 = facts.iter().map(|&i| weak[i].weakness()).sum();
-            if weakness > best.as_ref().map_or(0.0, |(.., most)| *most) {
-                best = Some((exercise, facts, weakness));
-            }
-        }
-        let Some((exercise, facts, _)) = best else {
-            break;
-        };
-        for &i in &facts {
-            practiced[i] = true;
-        }
-        chosen.push((exercise, facts.iter().map(|&i| weak[i].label()).collect()));
-    }
-    chosen
-}
-
-/// The indexes of the weak facts an exercise practices that no exercise chosen so far does,
+/// The indexes of the facts an exercise practices that no exercise chosen so far does,
 /// given each fact's `candidates` and whether it is `practiced` already.
 fn facts_for(exercise: &Exercise, candidates: &[Vec<&Exercise>], practiced: &[bool]) -> Vec<usize> {
     (0..candidates.len())
@@ -233,9 +231,19 @@ pub fn exercises_for(facts: &[(Op, u8, u8)]) -> Vec<(&'static Exercise, Vec<Stri
 /// the same answer: those with the fewest questions, such as times 7 and times 8 for
 /// 7 × 8, rather than random multiplication.
 fn most_specific_exercises(op: Op, x: u8, y: u8) -> Vec<&'static Exercise> {
+    most_specific_among(ALL_EXERCISES.iter(), op, x, y)
+}
+
+/// The most specific of some exercises that ask a fact, as for
+/// [`most_specific_exercises`].
+fn most_specific_among(
+    exercises: impl Iterator<Item = &'static Exercise>,
+    op: Op,
+    x: u8,
+    y: u8,
+) -> Vec<&'static Exercise> {
     let swaps = matches!(op, Op::Add | Op::Multiply);
-    let asking: Vec<&'static Exercise> = ALL_EXERCISES
-        .iter()
+    let asking: Vec<&'static Exercise> = exercises
         .filter(|exercise| {
             exercise.answer(op, x, y).is_some() || (swaps && exercise.answer(op, y, x).is_some())
         })
@@ -288,12 +296,10 @@ mod tests {
         facts.iter().map(Fact::label).collect()
     }
 
-    fn exercises(advice: &Advice) -> Vec<(&str, Vec<String>)> {
+    fn next_in(advice: &Advice, skill: Skill) -> Option<(&str, Vec<String>)> {
         advice
-            .exercises
-            .iter()
-            .map(|(exercise, facts)| (exercise.slug, facts.clone()))
-            .collect()
+            .next_in(skill)
+            .map(|(exercise, facts)| (exercise.slug, facts))
     }
 
     fn slugs(exercises: Vec<&Exercise>) -> Vec<&str> {
@@ -339,7 +345,7 @@ mod tests {
     }
 
     #[test]
-    fn exercises_that_practice_the_most_weakness_are_recommended_first() {
+    fn the_exercise_that_practices_the_most_weakness_is_next_in_its_skill() {
         let advice = advise(vec![
             totals("*", 7, 8, 5, 3, 2000.0),
             totals("*", 7, 9, 5, 0, 1800.0),
@@ -347,16 +353,18 @@ mod tests {
             totals("/", 56, 7, 5, 2, 500.0),
         ]);
         assert_eq!(
-            exercises(&advice),
-            [
-                (
-                    "mul-times-7",
-                    vec!["7 × 8".to_string(), "7 × 9".to_string()]
-                ),
-                ("div-by-7", vec!["56 ÷ 7".to_string()]),
-                ("mul-times-2", vec!["2 × 3".to_string()]),
-            ]
+            next_in(&advice, Skill::Multiplication),
+            Some((
+                "mul-times-7",
+                vec!["7 × 8".to_string(), "7 × 9".to_string()]
+            ))
         );
+        assert_eq!(
+            next_in(&advice, Skill::Division),
+            Some(("div-by-7", vec!["56 ÷ 7".to_string()]))
+        );
+        // No weak facts are asked in addition.
+        assert_eq!(next_in(&advice, Skill::Addition), None);
     }
 
     #[test]
@@ -369,11 +377,25 @@ mod tests {
             totals("+", 2, 3, 100, 5, 1000.0),
         ]);
         assert_eq!(
-            exercises(&advice),
-            [(
+            next_in(&advice, Skill::Multiplication),
+            Some((
                 "mul-times-7",
                 vec!["6 × 7".to_string(), "7 × 9".to_string()]
-            )]
+            ))
+        );
+    }
+
+    #[test]
+    fn weak_facts_lead_to_a_mixed_exercise_in_the_mixed_skill() {
+        // The fact's most specific exercise is in addition, but among the mixed skill's
+        // exercises, random asks it.
+        let advice = advise(vec![
+            totals("+", 2, 3, 10, 8, 1000.0),
+            totals("*", 6, 7, 100, 5, 1000.0),
+        ]);
+        assert_eq!(
+            next_in(&advice, Skill::Mixed),
+            Some(("random", vec!["2 + 3".to_string()]))
         );
     }
 
@@ -403,6 +425,6 @@ mod tests {
     fn no_advice_without_enough_answers() {
         let advice = advise(vec![totals("*", 7, 8, 2, 1, 2000.0)]);
         assert!(advice.slowest.is_empty() && advice.most_missed.is_empty());
-        assert!(advice.exercises.is_empty());
+        assert!(Skill::ALL.iter().all(|&skill| advice.next_in(skill).is_none()));
     }
 }

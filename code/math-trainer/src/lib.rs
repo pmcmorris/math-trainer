@@ -196,7 +196,8 @@ async fn student_advice(db: &SqlitePool, student_id: &str) -> sqlx::Result<advic
 }
 
 /// The facts a student most needs to practice: their slowest facts and the facts they get
-/// wrong most often. The exercises for them are recommended on the skills page.
+/// wrong most often. Each skill's page recommends the exercise of the skill that best
+/// practices them.
 fn weak_facts_view(advice: &advice::Advice) -> Markup {
     html! {
         section."weak-facts" {
@@ -633,20 +634,17 @@ async fn profile(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
     .into_response())
 }
 
-/// Skills page, the way in to practice: the exercises for the student's weakest facts, then
-/// a button for each skill, leading to that skill's exercises.
+/// Skills page, the way in to practice: a button for each skill, leading to that skill's
+/// exercises.
 async fn skills(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Response, AppError> {
     let Some(student) = current_student(&db, &jar).await? else {
         return Ok(Redirect::to("./").into_response());
     };
-    // Guest practice isn't recorded, so there is nothing to advise or judge from.
-    let (advice, progress) = if student.id == db::GUEST_ID {
-        (None, None)
+    // Guest practice isn't recorded, so there is no progress to show.
+    let progress = if student.id == db::GUEST_ID {
+        None
     } else {
-        (
-            Some(student_advice(&db, &student.id).await?),
-            Some(student_progress(&db, &student.id).await?),
-        )
+        Some(student_progress(&db, &student.id).await?)
     };
     Ok(page(
         Layout {
@@ -658,32 +656,13 @@ async fn skills(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Response
         },
         html! {
             div."skills" {
-                @if let Some(advice) = advice.as_ref().filter(|advice| !advice.exercises.is_empty()) {
-                    // The exercises for the student's weakest facts, each with those facts.
-                    section."practice-next" {
-                        h2 { "Practice Next" }
-                        ul."choices" {
-                            @for (exercise, facts) in &advice.exercises {
-                                li {
-                                    // Relative to the skills page, which has no trailing slash.
-                                    a."button" href={ "exercises/" (exercise.slug) } {
-                                        span."exercise-name" { (exercise.name) }
-                                        span."exercise-facts" { (facts.join(", ")) }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                h2 { "Skills" }
+                @if let Some(progress) = &progress {
+                    (goal_view(progress.goal, false))
                 }
-                section {
-                    h2 { "Skills" }
-                    @if let Some(progress) = &progress {
-                        (goal_view(progress.goal, false))
-                    }
-                    ul."choices" {
-                        @for skill in Skill::ALL {
-                            li { (skill_button(skill, progress.as_ref())) }
-                        }
+                ul."choices" {
+                    @for skill in Skill::ALL {
+                        li { (skill_button(skill, progress.as_ref())) }
                     }
                 }
             }
@@ -720,7 +699,8 @@ fn skill_button(skill: Skill, progress: Option<&mastery::Progress>) -> Markup {
     }
 }
 
-/// A skill's page, listing its exercises to choose from.
+/// A skill's page: the exercise the student should practice next, then the skill's
+/// exercises to choose from.
 async fn skill(
     State(db): State<SqlitePool>,
     jar: CookieJar,
@@ -733,11 +713,13 @@ async fn skill(
         // One level below the welcome page.
         return Ok(Redirect::to("../").into_response());
     };
-    // Guest practice isn't recorded, so there is no progress to show.
-    let progress = if student.id == db::GUEST_ID {
-        None
+    // Guest practice isn't recorded, so there is nothing to advise or judge from.
+    let (next, progress) = if student.id == db::GUEST_ID {
+        (None, None)
     } else {
-        Some(student_progress(&db, &student.id).await?)
+        let advice = student_advice(&db, &student.id).await?;
+        let progress = student_progress(&db, &student.id).await?;
+        (next_exercise(skill, &advice, &progress), Some(progress))
     };
     let at_goal = progress.as_ref().map(|progress| {
         skill
@@ -763,6 +745,20 @@ async fn skill(
                 @if let Some(at_goal) = at_goal {
                     p."skill-progress" { (at_goal) " of " (total) " at your goal" }
                 }
+                @if let Some((exercise, reason)) = &next {
+                    section."practice-next" {
+                        ul."choices" {
+                            li {
+                                // Relative to the skill's page, one level below the root.
+                                a."button" href={ "../exercises/" (exercise.slug) } {
+                                    span."practice-next-label" { "Practice next" }
+                                    span."exercise-name" { (exercise.name) }
+                                    span."exercise-facts" { (reason) }
+                                }
+                            }
+                        }
+                    }
+                }
                 @if let Some(progress) = &progress {
                     (goal_view(progress.goal, true))
                 }
@@ -780,6 +776,32 @@ async fn skill(
         },
     )
     .into_response())
+}
+
+/// The exercise of a skill a registered student should practice next, with why: the one
+/// that best practices their weak facts, or else one due for review, or else the first not
+/// yet at their speed goal. None once every exercise of the skill is at the goal and none
+/// is due for review.
+fn next_exercise(
+    skill: Skill,
+    advice: &advice::Advice,
+    progress: &mastery::Progress,
+) -> Option<(&'static Exercise, String)> {
+    if let Some((exercise, facts)) = advice.next_in(skill) {
+        return Some((exercise, format!("Work on {}", facts.join(", "))));
+    }
+    if let Some(exercise) = skill.exercises().find(|exercise| progress.of(exercise).review_due) {
+        return Some((exercise, "Time to review".to_string()));
+    }
+    let exercise = skill
+        .exercises()
+        .find(|exercise| !progress.of(exercise).at_goal())?;
+    let reason = if progress.of(exercise).level > mastery::Level::NotStarted {
+        "Keep going toward your goal"
+    } else {
+        "Start here"
+    };
+    Some((exercise, reason.to_string()))
 }
 
 /// How well a registered student knows each exercise, from all their practice.
@@ -2888,6 +2910,42 @@ mod tests {
         let page = read_body(skill_page(&db, db::GUEST_ID, "multiplication").await).await;
         assert!(!page.contains("Your speed goal"), "{page}");
         assert!(!page.contains("exercise-status"), "{page}");
+        assert!(!page.contains("Practice next"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn each_skill_page_suggests_an_exercise_to_practice_next() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        // Without weak facts or exercises to review, the first not at the goal is next.
+        let page = read_body(skill_page(&db, "erin", "addition").await).await;
+        let next = page.split(r#"class="practice-next""#).nth(1).expect("a suggestion");
+        assert!(next.contains(r#"href="../exercises/add-single-no-carry""#), "{page}");
+        assert!(next.contains("Start here"), "{page}");
+
+        // Times 7 is answered much more slowly than times 8, so its facts are weak.
+        for (exercise, seconds_per_digit) in [("mul-times-8", 0.6), ("mul-times-7", 3.0)] {
+            let practice = Practice {
+                questions: Some(200),
+                days_ago: 0,
+                minutes_ago: 0,
+                mistake_rate: 0.0,
+                seconds_per_digit,
+                slow_facts: Vec::new(),
+                missed_facts: Vec::new(),
+            };
+            simulate_exercise(&db, "erin", Some(exercise), &practice)
+                .await
+                .unwrap();
+        }
+        let page = read_body(skill_page(&db, "erin", "multiplication").await).await;
+        let next = page.split(r#"class="practice-next""#).nth(1).expect("a suggestion");
+        assert!(next.contains(r#"href="../exercises/mul-times-7""#), "{page}");
+        assert!(next.contains("Work on"), "{page}");
+
+        // Suggestions are made only on each skill's page.
+        let page = skills_page(&db, "erin").await;
+        assert!(!page.contains("Practice next"), "{page}");
     }
 
     #[tokio::test]

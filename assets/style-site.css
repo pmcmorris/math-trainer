@@ -139,8 +139,17 @@ main {
 /* Days without practice in the practice frequency table. */
 .practice-days .day-off th,
 .practice-days .day-off td { color: var(--text-muted); }
-/* The exercises for a student's weakest facts, on the skills page: each button names the
-   exercise, with the weak facts it practices below. */
+/* The exercise to practice next, on a skill's page, and the exercises for the weak facts
+   after an exercise: each button names the exercise, with why or the weak facts it
+   practices below. */
+.practice-next { margin-bottom: 1.5rem; }
+.practice-next-label {
+    color: var(--accent);
+    font-size: 0.8rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
 .practice-next .button,
 .work-on .button { display: flex; flex-direction: column; gap: 0.2rem; }
 .exercise-facts { color: var(--text-muted); font-size: 0.85rem; }
