@@ -6,6 +6,7 @@ Any project specific terms should be clarified here.
 |:-----|:-------------|:------------|
 | Student | | Registered users who practice math on the site |
 | Guest | | A student selection for practicing without a registered student; identified by the student id `guest` |
+| Skill | | An area of arithmetic, such as addition or multiplication, that groups the exercises practicing it; the skills page lists them |
 | Exercise | | Practice of one specific skill, such as the times 7 table, to build speed and accuracy; it teaches nothing new. Each asks a set number of questions |
 | Lesson | | Teaches something new, such as a method or a concept; separate from exercises and tests. Not built yet |
 | Test | | Measures a student's proficiency in an area rather than building a skill up, though taking tests is still good practice; separate from exercises and lessons. Not built yet |

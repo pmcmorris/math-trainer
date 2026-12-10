@@ -139,7 +139,7 @@ main {
 /* Days without practice in the practice frequency table. */
 .practice-days .day-off th,
 .practice-days .day-off td { color: var(--text-muted); }
-/* The exercises for a student's weakest facts, on the exercises page: each button names the
+/* The exercises for a student's weakest facts, on the skills page: each button names the
    exercise, with the weak facts it practices below. */
 .practice-next .button,
 .work-on .button { display: flex; flex-direction: column; gap: 0.2rem; }
@@ -245,7 +245,13 @@ main {
     .exercise-stats th,
     .exercise-stats td { padding-inline: 0.2rem; }
 }
+.skills h2,
 .exercises h2 { text-align: center; }
+/* A skill's button on the skills page: its name, then how many of its exercises are at
+   the student's speed goal, as a count and a bar. */
+.skill { display: flex; flex-direction: column; gap: 0.2rem; }
+.skill-name { font-size: 1.1rem; }
+.skill .skill-progress { margin: 0; }
 /* A centered grid of small buttons, four to a row, the same width as .choices.
    A short last row is centered. */
 .tiles {
@@ -294,7 +300,8 @@ button:hover,
     clip-path: inset(50%);
     white-space: nowrap;
 }
-/* The student's speed goal on the exercises page, with a key to the marks on the exercises. */
+/* The student's speed goal on the skills and skill pages, with a key to the marks on the
+   exercises on a skill's page. */
 .goal { margin-bottom: 1.5rem; text-align: center; }
 .goal p { margin: 0.25rem 0; }
 .goal .note { font-size: 0.9rem; }
@@ -310,7 +317,7 @@ button:hover,
     font-size: 0.8rem;
 }
 .goal-key li { display: flex; align-items: center; gap: 0.35rem; margin: 0; }
-.section-progress {
+.skill-progress {
     margin: -0.5rem 0 0.75rem;
     color: var(--text-muted);
     font-size: 0.85rem;

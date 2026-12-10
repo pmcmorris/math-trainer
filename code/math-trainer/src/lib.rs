@@ -56,7 +56,8 @@ pub fn router(db: SqlitePool) -> Router {
         .route("/", get(welcome).post(select_student))
         .route("/profile", get(profile))
         .route("/sign-out", post(sign_out))
-        .route("/exercises", get(exercises))
+        .route("/skills", get(skills))
+        .route("/skills/{slug}", get(skill))
         .route("/exercises/{slug}", get(exercise))
         .route("/exercises/{slug}/key", post(exercise_key))
         .route("/assets/datastar.js", get(datastar_js))
@@ -117,7 +118,7 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
                 h1 { "Welcome to Math Trainer" }
                 @if let Some(student) = &student {
                     p { "Welcome back, " (student.name) "!" }
-                    p { a href="exercises" { "Go to exercises" } }
+                    p { a href="skills" { "Choose a skill" } }
                     @match &stats {
                         Some(stats) => (stats_view(stats)),
                         None => p."note" { "Practice as a guest isn't recorded." },
@@ -180,7 +181,7 @@ impl Period {
     }
 }
 
-/// Days of practice, today included, that the exercises recommended on the exercises page
+/// Days of practice, today included, that the exercises recommended on the skills page
 /// are chosen from: recent enough to reflect what the student needs now, long enough to
 /// cover several exercises.
 const ADVICE_DAYS: u32 = 14;
@@ -195,7 +196,7 @@ async fn student_advice(db: &SqlitePool, student_id: &str) -> sqlx::Result<advic
 }
 
 /// The facts a student most needs to practice: their slowest facts and the facts they get
-/// wrong most often. The exercises for them are recommended on the exercises page.
+/// wrong most often. The exercises for them are recommended on the skills page.
 fn weak_facts_view(advice: &advice::Advice) -> Markup {
     html! {
         section."weak-facts" {
@@ -632,8 +633,9 @@ async fn profile(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
     .into_response())
 }
 
-/// Exercises landing page, listing the exercises to choose from.
-async fn exercises(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Response, AppError> {
+/// Skills page, the way in to practice: the exercises for the student's weakest facts, then
+/// a button for each skill, leading to that skill's exercises.
+async fn skills(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Response, AppError> {
     let Some(student) = current_student(&db, &jar).await? else {
         return Ok(Redirect::to("./").into_response());
     };
@@ -649,13 +651,13 @@ async fn exercises(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respo
     Ok(page(
         Layout {
             root: "./",
-            title: "Exercises",
-            crumbs: vec![HOME, EXERCISES],
+            title: "Skills",
+            crumbs: vec![HOME, SKILLS],
             student: Some(student),
             ..Layout::default()
         },
         html! {
-            div."exercises" {
+            div."skills" {
                 @if let Some(advice) = advice.as_ref().filter(|advice| !advice.exercises.is_empty()) {
                     // The exercises for the student's weakest facts, each with those facts.
                     section."practice-next" {
@@ -663,7 +665,7 @@ async fn exercises(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respo
                         ul."choices" {
                             @for (exercise, facts) in &advice.exercises {
                                 li {
-                                    // Relative to the exercises page, which has no trailing slash.
+                                    // Relative to the skills page, which has no trailing slash.
                                     a."button" href={ "exercises/" (exercise.slug) } {
                                         span."exercise-name" { (exercise.name) }
                                         span."exercise-facts" { (facts.join(", ")) }
@@ -673,33 +675,103 @@ async fn exercises(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respo
                         }
                     }
                 }
-                @if let Some(progress) = &progress {
-                    (goal_view(progress.goal))
-                }
-                @for section in Section::ALL {
-                    @let exercises: Vec<&Exercise> = ALL_EXERCISES
-                        .iter()
-                        .filter(|exercise| exercise.section == section)
-                        .collect();
-                    @let at_goal = progress.as_ref().map(|progress| {
-                        exercises.iter().filter(|exercise| progress.of(exercise).at_goal()).count()
-                    });
-                    @let total = exercises.len();
-                    @let (tiles, wide): (Vec<&Exercise>, Vec<&Exercise>) =
-                        exercises.into_iter().partition(|exercise| exercise.tile);
-                    section {
-                        h2 { (section.name()) }
-                        @if let Some(at_goal) = at_goal {
-                            p."section-progress" { (at_goal) " of " (total) " at your goal" }
+                section {
+                    h2 { "Skills" }
+                    @if let Some(progress) = &progress {
+                        (goal_view(progress.goal, false))
+                    }
+                    ul."choices" {
+                        @for skill in Skill::ALL {
+                            li { (skill_button(skill, progress.as_ref())) }
                         }
-                        // Tiles come first, in a grid, then the full-width buttons.
-                        @for (class, exercises) in [("tiles", tiles), ("choices", wide)] {
-                            @if !exercises.is_empty() {
-                                ul class=(class) {
-                                    @for exercise in exercises {
-                                        li { (exercise_button(exercise, progress.as_ref())) }
-                                    }
-                                }
+                    }
+                }
+            }
+        },
+    )
+    .into_response())
+}
+
+/// A skill's button on the skills page. For a registered student it also shows how many of
+/// the skill's exercises are at their speed goal, as a count and a bar.
+fn skill_button(skill: Skill, progress: Option<&mastery::Progress>) -> Markup {
+    // Relative to the skills page, which has no trailing slash.
+    let href = format!("skills/{}", skill.slug());
+    let Some(progress) = progress else {
+        return html! { a."button" href=(href) { (skill.name()) } };
+    };
+    let total = skill.exercises().count();
+    let at_goal = skill
+        .exercises()
+        .filter(|exercise| progress.of(exercise).at_goal())
+        .count();
+    let percent = (at_goal * 100 / total.max(1)) as u32;
+    html! {
+        a.button.skill."at-goal"[at_goal == total] href=(href) {
+            span."skill-name" { (skill.name()) }
+            span."skill-progress" { (at_goal) " of " (total) " at your goal" }
+            span."exercise-status" aria-hidden="true" {
+                span."status-bar" { span."status-fill" style={ "width: " (percent) "%" } {} }
+                @if at_goal == total {
+                    span."status-mark done" { "✓" }
+                }
+            }
+        }
+    }
+}
+
+/// A skill's page, listing its exercises to choose from.
+async fn skill(
+    State(db): State<SqlitePool>,
+    jar: CookieJar,
+    Path(slug): Path<String>,
+) -> Result<Response, AppError> {
+    let Some(skill) = Skill::find(&slug) else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    let Some(student) = current_student(&db, &jar).await? else {
+        // One level below the welcome page.
+        return Ok(Redirect::to("../").into_response());
+    };
+    // Guest practice isn't recorded, so there is no progress to show.
+    let progress = if student.id == db::GUEST_ID {
+        None
+    } else {
+        Some(student_progress(&db, &student.id).await?)
+    };
+    let at_goal = progress.as_ref().map(|progress| {
+        skill
+            .exercises()
+            .filter(|exercise| progress.of(exercise).at_goal())
+            .count()
+    });
+    let total = skill.exercises().count();
+    let (tiles, wide): (Vec<&Exercise>, Vec<&Exercise>) =
+        skill.exercises().partition(|exercise| exercise.tile);
+    Ok(page(
+        Layout {
+            // One level below the service root.
+            root: "../",
+            title: skill.name(),
+            crumbs: vec![HOME, SKILLS, skill.crumb()],
+            student: Some(student),
+            ..Layout::default()
+        },
+        html! {
+            div."exercises" {
+                h2 { (skill.name()) }
+                @if let Some(at_goal) = at_goal {
+                    p."skill-progress" { (at_goal) " of " (total) " at your goal" }
+                }
+                @if let Some(progress) = &progress {
+                    (goal_view(progress.goal, true))
+                }
+                // Tiles come first, in a grid, then the full-width buttons.
+                @for (class, exercises) in [("tiles", tiles), ("choices", wide)] {
+                    @if !exercises.is_empty() {
+                        ul class=(class) {
+                            @for exercise in exercises {
+                                li { (exercise_button(exercise, progress.as_ref())) }
                             }
                         }
                     }
@@ -720,9 +792,9 @@ async fn student_progress(db: &SqlitePool, student_id: &str) -> sqlx::Result<mas
     ))
 }
 
-/// The student's speed goal, at the top of the exercises page, with a key to the marks on
-/// the exercise buttons.
-fn goal_view(goal: mastery::Speed) -> Markup {
+/// The student's speed goal, and how fast that is. With `key`, for a skill's page, it adds a
+/// key to the marks on the exercise buttons.
+fn goal_view(goal: mastery::Speed, key: bool) -> Markup {
     let level = mastery::Level::Fluent(goal);
     html! {
         section."goal" {
@@ -735,26 +807,28 @@ fn goal_view(goal: mastery::Speed) -> Markup {
                 (format!("{:.2}", goal.ms_per_digit() / 1000.0).trim_end_matches('0'))
                 " seconds or less for each digit."
             }
-            ul."goal-key" aria-label="Key" {
-                li { span."level-badge learning" {} "Learning" }
-                li { span."level-badge accurate" {} "Accurate" }
-                @for speed in mastery::Speed::ALL {
-                    li { span class={ "level-badge " (mastery::Level::Fluent(speed).class()) } {} (speed.name()) }
+            @if key {
+                ul."goal-key" aria-label="Key" {
+                    li { span."level-badge learning" {} "Learning" }
+                    li { span."level-badge accurate" {} "Accurate" }
+                    @for speed in mastery::Speed::ALL {
+                        li { span class={ "level-badge " (mastery::Level::Fluent(speed).class()) } {} (speed.name()) }
+                    }
+                    li { span."status-mark done" { "✓" } "At your goal" }
+                    li { span."status-mark review" { "↻" } "Time to review" }
                 }
-                li { span."status-mark done" { "✓" } "At your goal" }
-                li { span."status-mark review" { "↻" } "Time to review" }
             }
         }
     }
 }
 
-/// An exercise's button on the exercises page. For a registered student it also shows the
+/// An exercise's button on its skill's page. For a registered student it also shows the
 /// level they have reached on it, a bar of how close it is to their speed goal, and
 /// whether it is at their goal or due for review.
 fn exercise_button(exercise: &Exercise, progress: Option<&mastery::Progress>) -> Markup {
     let Some(progress) = progress else {
-        // Relative to the exercises page, which has no trailing slash.
-        return html! { a."button" href={ "exercises/" (exercise.slug) } { (exercise.label) } };
+        // Relative to the skill's page, one level below the service root.
+        return html! { a."button" href={ "../exercises/" (exercise.slug) } { (exercise.label) } };
     };
     let exercise_progress = progress.of(exercise);
     let goal = progress.goal.name();
@@ -770,7 +844,7 @@ fn exercise_button(exercise: &Exercise, progress: Option<&mastery::Progress>) ->
     }
     html! {
         a.button.exercise."at-goal"[exercise_progress.at_goal()]."review-due"[exercise_progress.review_due]
-            href={ "exercises/" (exercise.slug) }
+            href={ "../exercises/" (exercise.slug) }
             title=(status)
         {
             span."exercise-label" { (exercise.label) }
@@ -1058,9 +1132,10 @@ impl Kind {
 /// 6 + 1).
 const DISCARD_SAME_ANSWER: f64 = 0.8;
 
-/// A heading the exercises page groups exercises under.
+/// An area of arithmetic that exercises practice, such as addition. The skills page lists
+/// them, and each skill's page lists its exercises.
 #[derive(Clone, Copy, PartialEq)]
-enum Section {
+enum Skill {
     Addition,
     Subtraction,
     Multiplication,
@@ -1068,24 +1143,53 @@ enum Section {
     Mixed,
 }
 
-impl Section {
-    /// The sections, in the order they are listed.
-    const ALL: [Section; 5] = [
-        Section::Addition,
-        Section::Subtraction,
-        Section::Multiplication,
-        Section::Division,
-        Section::Mixed,
+impl Skill {
+    /// The skills, in the order they are listed.
+    const ALL: [Skill; 5] = [
+        Skill::Addition,
+        Skill::Subtraction,
+        Skill::Multiplication,
+        Skill::Division,
+        Skill::Mixed,
     ];
 
     fn name(self) -> &'static str {
         match self {
-            Section::Addition => "Addition",
-            Section::Subtraction => "Subtraction",
-            Section::Multiplication => "Multiplication",
-            Section::Division => "Division",
-            Section::Mixed => "Mixed",
+            Skill::Addition => "Addition",
+            Skill::Subtraction => "Subtraction",
+            Skill::Multiplication => "Multiplication",
+            Skill::Division => "Division",
+            Skill::Mixed => "Mixed",
         }
+    }
+
+    /// The skill's URL segment, under `skills/`.
+    fn slug(self) -> &'static str {
+        match self {
+            Skill::Addition => "addition",
+            Skill::Subtraction => "subtraction",
+            Skill::Multiplication => "multiplication",
+            Skill::Division => "division",
+            Skill::Mixed => "mixed",
+        }
+    }
+
+    fn find(slug: &str) -> Option<Skill> {
+        Skill::ALL.into_iter().find(|skill| skill.slug() == slug)
+    }
+
+    fn crumb(self) -> Crumb {
+        Crumb {
+            name: self.name(),
+            path: Cow::Owned(format!("skills/{}", self.slug())),
+        }
+    }
+
+    /// The skill's exercises, in the order they are listed.
+    fn exercises(self) -> impl Iterator<Item = &'static Exercise> {
+        ALL_EXERCISES
+            .iter()
+            .filter(move |exercise| exercise.skill == self)
     }
 }
 
@@ -1095,9 +1199,9 @@ struct Exercise {
     slug: &'static str,
     /// The full name, used for the exercise page's title and breadcrumb.
     name: &'static str,
-    /// The section the exercise is listed under on the exercises page.
-    section: Section,
-    /// The exercise's button on the exercises page, which leaves out the section.
+    /// The skill the exercise practices, whose page lists it.
+    skill: Skill,
+    /// The exercise's button on its skill's page, which leaves out the skill.
     label: &'static str,
     /// Whether the button is a small tile in a grid, for a short label in a long run of
     /// similar exercises, rather than a full-width button.
@@ -1111,7 +1215,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "add-single-no-carry",
         name: "Addition: single digits, no carrying",
-        section: Section::Addition,
+        skill: Skill::Addition,
         label: "Single digits, no carrying",
         tile: false,
         kinds: &[ADD_SINGLE_NO_CARRY],
@@ -1119,7 +1223,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "add-double-single-carry",
         name: "Addition: two digits plus one digit, with carrying",
-        section: Section::Addition,
+        skill: Skill::Addition,
         label: "Two digits plus one digit, with carrying",
         tile: false,
         kinds: &[ADD_DOUBLE_SINGLE_CARRY],
@@ -1127,7 +1231,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "sub-single-no-neg",
         name: "Subtraction: single digits, no negatives",
-        section: Section::Subtraction,
+        skill: Skill::Subtraction,
         label: "Single digits, no negatives",
         tile: false,
         kinds: &[SUB_SINGLE_NO_NEG],
@@ -1135,7 +1239,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "sub-double-single-borrow",
         name: "Subtraction: two digits minus one digit, with borrowing",
-        section: Section::Subtraction,
+        skill: Skill::Subtraction,
         label: "Two digits minus one digit, with borrowing",
         tile: false,
         kinds: &[SUB_DOUBLE_SINGLE_BORROW],
@@ -1143,7 +1247,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "mul-times-2",
         name: "Multiplication: times 2",
-        section: Section::Multiplication,
+        skill: Skill::Multiplication,
         label: "Times 2",
         tile: true,
         kinds: &times_table(2),
@@ -1151,7 +1255,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "mul-times-3",
         name: "Multiplication: times 3",
-        section: Section::Multiplication,
+        skill: Skill::Multiplication,
         label: "Times 3",
         tile: true,
         kinds: &times_table(3),
@@ -1159,7 +1263,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "mul-times-4",
         name: "Multiplication: times 4",
-        section: Section::Multiplication,
+        skill: Skill::Multiplication,
         label: "Times 4",
         tile: true,
         kinds: &times_table(4),
@@ -1167,7 +1271,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "mul-times-5",
         name: "Multiplication: times 5",
-        section: Section::Multiplication,
+        skill: Skill::Multiplication,
         label: "Times 5",
         tile: true,
         kinds: &times_table(5),
@@ -1175,7 +1279,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "mul-times-6",
         name: "Multiplication: times 6",
-        section: Section::Multiplication,
+        skill: Skill::Multiplication,
         label: "Times 6",
         tile: true,
         kinds: &times_table(6),
@@ -1183,7 +1287,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "mul-times-7",
         name: "Multiplication: times 7",
-        section: Section::Multiplication,
+        skill: Skill::Multiplication,
         label: "Times 7",
         tile: true,
         kinds: &times_table(7),
@@ -1191,7 +1295,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "mul-times-8",
         name: "Multiplication: times 8",
-        section: Section::Multiplication,
+        skill: Skill::Multiplication,
         label: "Times 8",
         tile: true,
         kinds: &times_table(8),
@@ -1199,7 +1303,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "mul-times-9",
         name: "Multiplication: times 9",
-        section: Section::Multiplication,
+        skill: Skill::Multiplication,
         label: "Times 9",
         tile: true,
         kinds: &times_table(9),
@@ -1207,7 +1311,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "mul-times-10",
         name: "Multiplication: times 10",
-        section: Section::Multiplication,
+        skill: Skill::Multiplication,
         label: "Times 10",
         tile: true,
         kinds: &times_table(10),
@@ -1215,7 +1319,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "mul-times-11",
         name: "Multiplication: times 11",
-        section: Section::Multiplication,
+        skill: Skill::Multiplication,
         label: "Times 11",
         tile: true,
         kinds: &times_table(11),
@@ -1223,7 +1327,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "mul-times-12",
         name: "Multiplication: times 12",
-        section: Section::Multiplication,
+        skill: Skill::Multiplication,
         label: "Times 12",
         tile: true,
         kinds: &times_table(12),
@@ -1231,7 +1335,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "mul-random",
         name: "Multiplication: random",
-        section: Section::Multiplication,
+        skill: Skill::Multiplication,
         label: "Random",
         tile: false,
         kinds: &MUL_TABLES_RANDOM,
@@ -1239,7 +1343,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "div-by-2",
         name: "Division: divide by 2",
-        section: Section::Division,
+        skill: Skill::Division,
         label: "Divide by 2",
         tile: true,
         kinds: &[divide_by(2)],
@@ -1247,7 +1351,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "div-by-3",
         name: "Division: divide by 3",
-        section: Section::Division,
+        skill: Skill::Division,
         label: "Divide by 3",
         tile: true,
         kinds: &[divide_by(3)],
@@ -1255,7 +1359,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "div-by-4",
         name: "Division: divide by 4",
-        section: Section::Division,
+        skill: Skill::Division,
         label: "Divide by 4",
         tile: true,
         kinds: &[divide_by(4)],
@@ -1263,7 +1367,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "div-by-5",
         name: "Division: divide by 5",
-        section: Section::Division,
+        skill: Skill::Division,
         label: "Divide by 5",
         tile: true,
         kinds: &[divide_by(5)],
@@ -1271,7 +1375,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "div-by-6",
         name: "Division: divide by 6",
-        section: Section::Division,
+        skill: Skill::Division,
         label: "Divide by 6",
         tile: true,
         kinds: &[divide_by(6)],
@@ -1279,7 +1383,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "div-by-7",
         name: "Division: divide by 7",
-        section: Section::Division,
+        skill: Skill::Division,
         label: "Divide by 7",
         tile: true,
         kinds: &[divide_by(7)],
@@ -1287,7 +1391,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "div-by-8",
         name: "Division: divide by 8",
-        section: Section::Division,
+        skill: Skill::Division,
         label: "Divide by 8",
         tile: true,
         kinds: &[divide_by(8)],
@@ -1295,7 +1399,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "div-by-9",
         name: "Division: divide by 9",
-        section: Section::Division,
+        skill: Skill::Division,
         label: "Divide by 9",
         tile: true,
         kinds: &[divide_by(9)],
@@ -1303,7 +1407,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "div-by-10",
         name: "Division: divide by 10",
-        section: Section::Division,
+        skill: Skill::Division,
         label: "Divide by 10",
         tile: true,
         kinds: &[divide_by(10)],
@@ -1311,7 +1415,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "div-by-11",
         name: "Division: divide by 11",
-        section: Section::Division,
+        skill: Skill::Division,
         label: "Divide by 11",
         tile: true,
         kinds: &[divide_by(11)],
@@ -1319,7 +1423,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "div-by-12",
         name: "Division: divide by 12",
-        section: Section::Division,
+        skill: Skill::Division,
         label: "Divide by 12",
         tile: true,
         kinds: &[divide_by(12)],
@@ -1327,7 +1431,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "div-random",
         name: "Division: random",
-        section: Section::Division,
+        skill: Skill::Division,
         label: "Random",
         tile: false,
         kinds: &DIV_TABLES_RANDOM,
@@ -1335,7 +1439,7 @@ const ALL_EXERCISES: &[Exercise] = &[
     Exercise {
         slug: "random",
         name: "Random",
-        section: Section::Mixed,
+        skill: Skill::Mixed,
         label: "Random",
         tile: false,
         kinds: &[
@@ -1537,7 +1641,7 @@ async fn exercise(
         Layout {
             root,
             title: exercise.name,
-            crumbs: vec![HOME, EXERCISES, exercise.crumb()],
+            crumbs: vec![HOME, SKILLS, exercise.skill.crumb(), exercise.crumb()],
             student: Some(student),
             head: Some(html! {
                 link rel="stylesheet" href={ (root) "assets/style-question.css" };
@@ -1607,9 +1711,11 @@ async fn exercise(
                     }
                 }
                 div."choices" {
-                    // Relative to this page: the exercise itself, and the exercises page.
+                    // Relative to this page: the exercise itself, and its skill's page.
                     a."button" href=(exercise.slug) { "Practice again" }
-                    a."button" href="../exercises" { "Back to exercises" }
+                    a."button" href={ "../skills/" (exercise.skill.slug()) } {
+                        "Back to " (exercise.skill.name())
+                    }
                 }
             }
         },
@@ -2074,9 +2180,9 @@ const PROFILE: Crumb = Crumb {
     name: "Profile",
     path: Cow::Borrowed("profile"),
 };
-const EXERCISES: Crumb = Crumb {
-    name: "Exercises",
-    path: Cow::Borrowed("exercises"),
+const SKILLS: Crumb = Crumb {
+    name: "Skills",
+    path: Cow::Borrowed("skills"),
 };
 
 /// What the shared layout needs to know about a page.
@@ -2709,19 +2815,48 @@ mod tests {
         );
     }
 
-    async fn exercises_page(db: &SqlitePool, student_id: &str) -> String {
-        let jar = CookieJar::new().add(Cookie::new(STUDENT_COOKIE, student_id.to_string()));
-        let response = exercises(State(db.clone()), jar)
-            .await
-            .unwrap_or_else(|err| panic!("{:#}", err.0));
+    async fn read_body(response: Response) -> String {
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
         String::from_utf8(body.to_vec()).unwrap()
     }
 
+    async fn skills_page(db: &SqlitePool, student_id: &str) -> String {
+        let response = skills(State(db.clone()), signed_in(student_id))
+            .await
+            .unwrap_or_else(|err| panic!("{:#}", err.0));
+        read_body(response).await
+    }
+
+    async fn skill_page(db: &SqlitePool, student_id: &str, slug: &str) -> Response {
+        skill(State(db.clone()), signed_in(student_id), Path(slug.to_string()))
+            .await
+            .unwrap_or_else(|err| panic!("{:#}", err.0))
+    }
+
     #[tokio::test]
-    async fn the_exercises_page_shows_progress_toward_the_speed_goal() {
+    async fn the_skills_page_leads_to_each_skills_exercises() {
+        let db = db::open_in_memory().await.unwrap();
+        let page = skills_page(&db, db::GUEST_ID).await;
+        for skill in Skill::ALL {
+            assert!(
+                page.contains(&format!(r#"href="skills/{}""#, skill.slug())),
+                "{page}"
+            );
+        }
+        // Only exercises of the skill are listed, linked from one level below the root.
+        let page = read_body(skill_page(&db, db::GUEST_ID, "multiplication").await).await;
+        assert!(page.contains(r#"href="../exercises/mul-times-7""#), "{page}");
+        assert!(!page.contains("div-by-7"), "{page}");
+        assert!(!page.contains("add-single-no-carry"), "{page}");
+
+        let response = skill_page(&db, db::GUEST_ID, "no-such-skill").await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn the_skill_pages_show_progress_toward_the_speed_goal() {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
         let practice = Practice {
@@ -2736,15 +2871,21 @@ mod tests {
         simulate_exercise(&db, "erin", Some("mul-times-7"), &practice)
             .await
             .unwrap();
-        let page = exercises_page(&db, "erin").await;
         // Erin's age is not known, so her goal starts at Bronze, which times 7 reaches.
+        let page = skills_page(&db, "erin").await;
+        assert!(page.contains("Your speed goal"), "{page}");
+        assert!(page.contains("1 of 12 at your goal"), "{page}");
+        let page = read_body(skill_page(&db, "erin", "multiplication").await).await;
         assert!(page.contains("Your speed goal"), "{page}");
         assert!(page.contains("At your Bronze goal."), "{page}");
         assert!(page.contains("1 of 12 at your goal"), "{page}");
         assert!(page.contains(r#"title="Not started.""#), "{page}");
 
         // The guest's practice is not recorded, so there is no progress to show.
-        let page = exercises_page(&db, db::GUEST_ID).await;
+        let page = skills_page(&db, db::GUEST_ID).await;
+        assert!(!page.contains("Your speed goal"), "{page}");
+        assert!(!page.contains("at your goal"), "{page}");
+        let page = read_body(skill_page(&db, db::GUEST_ID, "multiplication").await).await;
         assert!(!page.contains("Your speed goal"), "{page}");
         assert!(!page.contains("exercise-status"), "{page}");
     }

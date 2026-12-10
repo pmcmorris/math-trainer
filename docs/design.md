@@ -82,15 +82,22 @@ Each student has a speed goal that gets faster as they get older and more advanc
 - Once the student has practiced at least 3 exercises and 75% of the exercises they have practiced reach the goal, the goal moves up to the next speed. Platinum is reached only this way.
 - Only exercises the student has practiced count, since practicing one exercise answers some facts of others.
 
-### Exercises Page
+### Skills and Exercises Pages
 
-For a registered student, the exercises page shows:
+So that no page lists every exercise at once, which is too much to take in and too long for a small screen, exercises are chosen in two steps:
 
-- the speed goal, with a key to the marks on the exercises;
-- for each section, how many of its exercises are at the goal;
+- The skills page, reached from the welcome page, has a button for each skill, such as Addition or Multiplication, along with the Practice Next exercises for the student's weakest facts.
+- Each skill's page lists only that skill's exercises.
+
+For a registered student:
+
+- the skills page shows the speed goal, and on each skill how many of its exercises are at the goal;
+- a skill's page shows the speed goal with a key to the marks on the exercises, and how many of its exercises are at the goal;
 - on each exercise, a colored dot for the level reached, a bar of how close the exercise is to the goal, a check mark once it is there, and a review mark when it is due.
 
-Guest practice is not recorded, so the guest sees the exercises without progress.
+Guest practice is not recorded, so the guest sees the skills and exercises without progress.
+
+When an exercise is complete, its page leads back to its skill's page.
 
 ### After an Exercise
 
