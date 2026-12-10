@@ -657,9 +657,6 @@ async fn skills(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Response
         html! {
             div."skills" {
                 h2 { "Skills" }
-                @if let Some(progress) = &progress {
-                    (goal_view(progress.goal, false))
-                }
                 ul."choices" {
                     @for skill in Skill::ALL {
                         li { (skill_button(skill, progress.as_ref())) }
@@ -760,7 +757,7 @@ async fn skill(
                     }
                 }
                 @if let Some(progress) = &progress {
-                    (goal_view(progress.goal, true))
+                    (goal_view(progress.goal))
                 }
                 // Tiles come first, in a grid, then the full-width buttons.
                 @for (class, exercises) in [("tiles", tiles), ("choices", wide)] {
@@ -814,9 +811,9 @@ async fn student_progress(db: &SqlitePool, student_id: &str) -> sqlx::Result<mas
     ))
 }
 
-/// The student's speed goal, and how fast that is. With `key`, for a skill's page, it adds a
-/// key to the marks on the exercise buttons.
-fn goal_view(goal: mastery::Speed, key: bool) -> Markup {
+/// The student's speed goal on a skill's page, with a key to the marks on the exercise
+/// buttons.
+fn goal_view(goal: mastery::Speed) -> Markup {
     let level = mastery::Level::Fluent(goal);
     html! {
         section."goal" {
@@ -826,22 +823,29 @@ fn goal_view(goal: mastery::Speed, key: bool) -> Markup {
             }
             p."note" {
                 "Fill an exercise's bar by answering its facts correctly in "
-                (format!("{:.2}", goal.ms_per_digit() / 1000.0).trim_end_matches('0'))
+                (seconds(goal.ms_per_digit()))
                 " seconds or less for each digit."
             }
-            @if key {
-                ul."goal-key" aria-label="Key" {
-                    li { span."level-badge learning" {} "Learning" }
-                    li { span."level-badge accurate" {} "Accurate" }
-                    @for speed in mastery::Speed::ALL {
-                        li { span class={ "level-badge " (mastery::Level::Fluent(speed).class()) } {} (speed.name()) }
-                    }
-                    li { span."status-mark done" { "✓" } "At your goal" }
-                    li { span."status-mark review" { "↻" } "Time to review" }
+            ul."goal-key" aria-label="Key" {
+                li { span."level-badge learning" {} "Learning" }
+                li { span."level-badge accurate" {} "Accurate" }
+                @for speed in mastery::Speed::ALL {
+                    li { span class={ "level-badge " (mastery::Level::Fluent(speed).class()) } {} (speed.name()) }
                 }
+                li { span."status-mark done" { "✓" } "At your goal" }
+                li { span."status-mark review" { "↻" } "Time to review" }
             }
         }
     }
+}
+
+/// Milliseconds as seconds, to at most two decimal places and without trailing zeros, such
+/// as `2`, `1.5` or `0.75`.
+fn seconds(ms: f64) -> String {
+    format!("{:.2}", ms / 1000.0)
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_string()
 }
 
 /// An exercise's button on its skill's page. For a registered student it also shows the
@@ -2738,6 +2742,15 @@ mod tests {
     }
 
     #[test]
+    fn speed_goals_are_written_in_seconds_without_trailing_zeros() {
+        let written: Vec<String> = mastery::Speed::ALL
+            .iter()
+            .map(|speed| seconds(speed.ms_per_digit()))
+            .collect();
+        assert_eq!(written, ["2", "1.5", "1", "0.75"]);
+    }
+
+    #[test]
     fn statistics_are_formatted_for_reading() {
         let day = |date: &str, weekday| db::DayTotals {
             date: date.to_string(),
@@ -2895,7 +2908,7 @@ mod tests {
             .unwrap();
         // Erin's age is not known, so her goal starts at Bronze, which times 7 reaches.
         let page = skills_page(&db, "erin").await;
-        assert!(page.contains("Your speed goal"), "{page}");
+        assert!(!page.contains("Your speed goal"), "{page}");
         assert!(page.contains("1 of 12 at your goal"), "{page}");
         let page = read_body(skill_page(&db, "erin", "multiplication").await).await;
         assert!(page.contains("Your speed goal"), "{page}");

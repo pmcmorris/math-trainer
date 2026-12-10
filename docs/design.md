@@ -91,7 +91,7 @@ So that no page lists every exercise at once, which is too much to take in and t
 
 For a registered student:
 
-- the skills page shows the speed goal, and on each skill how many of its exercises are at the goal;
+- the skills page shows on each skill how many of its exercises are at the goal;
 - a skill's page suggests the exercise to practice next, and shows the speed goal with a key to the marks on the exercises, and how many of its exercises are at the goal;
 - on each exercise, a colored dot for the level reached, a bar of how close the exercise is to the goal, a check mark once it is there, and a review mark when it is due.
 

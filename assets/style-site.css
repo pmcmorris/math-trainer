@@ -258,7 +258,7 @@ main {
 .exercises h2 { text-align: center; }
 /* A skill's button on the skills page: its name, then how many of its exercises are at
    the student's speed goal, as a count and a bar. */
-.skill { display: flex; flex-direction: column; gap: 0.2rem; }
+.choices .skill { display: flex; flex-direction: column; gap: 0.2rem; }
 .skill-name { font-size: 1.1rem; }
 .skill .skill-progress { margin: 0; }
 /* A centered grid of small buttons, four to a row, the same width as .choices.
@@ -309,8 +309,7 @@ button:hover,
     clip-path: inset(50%);
     white-space: nowrap;
 }
-/* The student's speed goal on the skills and skill pages, with a key to the marks on the
-   exercises on a skill's page. */
+/* The student's speed goal on a skill's page, with a key to the marks on the exercises. */
 .goal { margin-bottom: 1.5rem; text-align: center; }
 .goal p { margin: 0.25rem 0; }
 .goal .note { font-size: 0.9rem; }
