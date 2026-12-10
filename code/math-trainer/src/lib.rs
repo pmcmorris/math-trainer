@@ -63,6 +63,7 @@ pub fn router(db: SqlitePool) -> Router {
         .route("/assets/datastar.js", get(datastar_js))
         .route("/assets/style-question.css", get(style_question_css))
         .route("/assets/style-site.css", get(style_site_css))
+        .route("/assets/audio/loot_coins.ogg", get(loot_coins_ogg))
         .with_state(db)
 }
 
@@ -79,6 +80,14 @@ async fn style_question_css() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/css")],
         include_str!("../../../assets/style-question.css"),
+    )
+}
+
+/// The sound of coins, played when an answer earns gold.
+async fn loot_coins_ogg() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "audio/ogg")],
+        include_bytes!("../../../assets/audio/loot_coins.ogg").as_slice(),
     )
 }
 
@@ -1637,6 +1646,8 @@ async fn exercise(
         "failed": false,
         "gold": 0,
         "lastAward": "",
+        // The gold earned so far that the sound of coins has been played for.
+        "_goldHeard": 0,
         // Questions answered or failed so far, and whether that is all the exercise's
         // questions, which completes the exercise.
         "answered": 0,
@@ -1690,9 +1701,15 @@ async fn exercise(
                     data-effect=(on_question)
                     "data-on:keydown__window"=(on_keydown)
                 {}
+                // Plays the sound of coins whenever an answer earns gold. Rewound first,
+                // so answers in quick succession each play it.
+                audio src={ (root) "assets/audio/loot_coins.ogg" } preload="auto"
+                    data-effect="$gold > $_goldHeard && ($_goldHeard = $gold, \
+                        el.currentTime = 0, el.play().catch(() => {}))"
+                {}
             }),
             status: Some(html! {
-                span."gold" {
+                span."gold-earned" {
                     "Earned: " span."gold-earned-value" data-text="$gold" { "0" } " gold"
                     " " span."last-award" data-text="$lastAward" {}
                 }

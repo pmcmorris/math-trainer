@@ -25,6 +25,7 @@ A failed question earns no gold and no practice time, and is recorded as an answ
 ## Gold
 
 Each question answered without a wrong key earns gold, more for a faster answer: 5 for under 0.25 seconds a digit, down to 1 for the slowest.
+Earning gold plays a short sound of coins.
 A student's gold balance is all the gold they have earned, carried forward from day to day, and is shown in the nav bar just left of their name; during an exercise it rises as gold is earned.
 Gold is meant to be spent in a store on rewards, which is planned but not built yet, so for now the balance only grows.
 Guest practice is not recorded, so the guest has no balance.
