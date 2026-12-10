@@ -15,6 +15,7 @@ Any project specific terms should be clarified here.
 | Speed | Bronze, Silver, Gold, Platinum | A limit on the time per digit of an answer that a fluent fact or exercise is answered within |
 | Speed goal | Goal | The speed a student is working toward, set by their age and raised as they advance |
 | Review due | Time to review | An exercise that is accurate or better but has not been practiced for weeks |
-| Gold | Balance | What a correct answer earns, more for a faster one; a student's balance carries forward from day to day, to be spent in the store. Not to be confused with the Gold speed |
+| Gold | Balance | What an answered question earns, more for a faster, cleaner and longer answer; a student's balance carries forward from day to day, to be spent in the store. Not to be confused with the Gold speed; see [Gold](design.md#gold) |
+| Heat | Flame | A multiplier on the gold a student earns, starting at 1 each day and raised by events such as 12 minutes of practice; shown as a flame once above 1. See [Heat](design.md#heat) |
 | Store | | Where students will spend gold on rewards. Not built yet |
 | Failed question | Missed | A question that took more wrong keys than it allows; it earns no gold or practice time, and its correct answer is shown in green on a red card |

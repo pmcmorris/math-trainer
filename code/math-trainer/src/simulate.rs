@@ -6,8 +6,8 @@ use anyhow::{Context, bail};
 use sqlx::SqlitePool;
 
 use crate::{
-    ALL_EXERCISES, EXERCISE_QUESTIONS, Exercise, Op, Question, SHOW_ANSWER_FOR, db, find_exercise,
-    gold_for, practice_for, typing_order,
+    ALL_EXERCISES, EXERCISE_QUESTIONS, Exercise, Op, Question, SHOW_ANSWER_FOR, db, find_exercise, gold,
+    practice_for, typing_order,
 };
 
 /// The chance that the simulated student pauses on a question, to try out the limit on
@@ -116,7 +116,10 @@ enum Planned {
         answer: u8,
         elapsed_ms: f64,
         mistake: bool,
-        gold: u32,
+        /// Digits in the answer, and wrong keys pressed while answering, which decide its
+        /// gold.
+        digits: usize,
+        errors: u32,
         practice_ms: f64,
         at: f64,
     },
@@ -165,6 +168,8 @@ pub async fn simulate_exercise(
         - last_at.round() as i64;
     let time = |at: f64| start + at.round() as i64;
 
+    // Practice earlier the same day sets the student's heat, which multiplies their gold.
+    let mut practice_ms_today = db::practice_ms_on_day(db, student_id, start).await? as f64;
     let session_id = db::start_session(db, student_id, exercise.slug, start).await?;
     let asked = |question_number, question: Question| db::Asked {
         session_id,
@@ -198,10 +203,13 @@ pub async fn simulate_exercise(
                 answer,
                 elapsed_ms,
                 mistake,
-                gold,
+                digits,
+                errors,
                 practice_ms,
                 at,
             } => {
+                let gold = gold::gold_for(elapsed_ms, digits, errors, gold::heat(practice_ms_today));
+                practice_ms_today += practice_ms;
                 let answered = db::Answered {
                     question: asked(number, question),
                     answer,
@@ -278,18 +286,14 @@ fn plan_exercise(exercise: &Exercise, practice: &Practice) -> Vec<Planned> {
                 at: asked_at + wrong_elapsed_ms,
             });
         }
-        let gold = if mistake {
-            0
-        } else {
-            gold_for(elapsed_ms, digits)
-        };
         plan.push(Planned::Answer {
             number,
             question,
             answer,
             elapsed_ms,
             mistake,
-            gold,
+            digits,
+            errors: u32::from(mistake),
             practice_ms: practice_for(elapsed_ms, digits),
             at: asked_at + elapsed_ms,
         });

@@ -516,6 +516,23 @@ pub async fn gold_balance(db: &SqlitePool, student_id: &str) -> sqlx::Result<i64
     .await
 }
 
+/// Milliseconds a student has practiced on the day, in the server's time zone, that
+/// contains time `at`, from the sessions they started that day.
+pub async fn practice_ms_on_day(db: &SqlitePool, student_id: &str, at: i64) -> sqlx::Result<i64> {
+    // `date` gives the local date, and the 'utc' modifier reads its midnight as local time.
+    sqlx::query_scalar(
+        "WITH day AS (SELECT date(? / 1000, 'unixepoch', 'localtime') AS date) \
+         SELECT COALESCE(SUM(s.practice_ms), 0) FROM practice_sessions s, day \
+         WHERE s.student_id = ? \
+           AND s.started_at >= CAST(strftime('%s', day.date, 'utc') AS INTEGER) * 1000 \
+           AND s.started_at < CAST(strftime('%s', day.date, '+1 day', 'utc') AS INTEGER) * 1000",
+    )
+    .bind(at)
+    .bind(student_id)
+    .fetch_one(db)
+    .await
+}
+
 /// One answered question of a practice session.
 #[derive(Debug, PartialEq, sqlx::FromRow)]
 pub struct SessionAnswer {

@@ -56,6 +56,8 @@ main {
 .crumbs .separator { color: var(--text-muted); }
 .nav-status { color: var(--text-muted); }
 .nav-student { justify-self: end; display: flex; align-items: center; gap: 1rem; }
+/* The student's heat, as a flame just left of their gold, once it is above 1. */
+.heat { font-size: 1.1rem; line-height: 1; margin-right: -0.5rem; }
 /* The student's gold balance, just left of their name. */
 .gold-balance {
     display: inline-flex;

@@ -1,6 +1,7 @@
 mod advice;
 mod chart;
 mod db;
+mod gold;
 mod mastery;
 mod simulate;
 
@@ -114,8 +115,8 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
         }),
         _ => None,
     };
-    let gold = match &student {
-        Some(student) => gold_balance(&db, student).await?,
+    let rewards = match &student {
+        Some(student) => rewards(&db, student).await?,
         None => None,
     };
     Ok(page(
@@ -124,7 +125,7 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
             title: "Math Trainer",
             crumbs: vec![HOME],
             student: student.clone(),
-            gold,
+            rewards,
             ..Layout::default()
         },
         html! {
@@ -633,7 +634,7 @@ async fn profile(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
             title: "Profile",
             crumbs: vec![HOME, PROFILE],
             student: Some(student.clone()),
-            gold: gold_balance(&db, &student).await?,
+            rewards: rewards(&db, &student).await?,
             ..Layout::default()
         },
         html! {
@@ -666,7 +667,7 @@ async fn skills(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Response
             root: "./",
             title: "Skills",
             crumbs: vec![HOME, SKILLS],
-            gold: gold_balance(&db, &student).await?,
+            rewards: rewards(&db, &student).await?,
             student: Some(student),
             ..Layout::default()
         },
@@ -748,7 +749,7 @@ async fn skill(
             root: "../",
             title: skill.name(),
             crumbs: vec![HOME, SKILLS, skill.crumb()],
-            gold: gold_balance(&db, &student).await?,
+            rewards: rewards(&db, &student).await?,
             student: Some(student),
             ..Layout::default()
         },
@@ -934,19 +935,6 @@ const MAX_PRACTICE_PER_DIGIT_MS: f64 = 5000.0;
 /// its practice time on the clock.
 fn practice_for(elapsed_ms: f64, digits: usize) -> f64 {
     elapsed_ms.min(MAX_PRACTICE_PER_DIGIT_MS * digits as f64) + SHOW_ANSWER_FOR.as_millis() as f64
-}
-
-/// Gold for a correct answer with no mistakes, by how long it took in milliseconds
-/// to type all of its digits. The time limits grow with the number of digits.
-fn gold_for(elapsed_ms: f64, digits: usize) -> u32 {
-    let per_digit = elapsed_ms / digits as f64;
-    match per_digit {
-        t if t < 250.0 => 5,
-        t if t < 500.0 => 4,
-        t if t < 1000.0 => 3,
-        t if t < 2000.0 => 2,
-        _ => 1,
-    }
 }
 
 /// The kind of arithmetic a question asks for.
@@ -1621,6 +1609,7 @@ async fn exercise(
         // One level below the welcome page.
         return Ok(Redirect::to("../").into_response());
     };
+    let rewards = rewards(&db, &student).await?;
     let Question { op, x, y } = exercise.random_question();
     let digits = exercise
         .answer(op, x, y)
@@ -1645,6 +1634,9 @@ async fn exercise(
         "errors": 0,
         "failed": false,
         "gold": 0,
+        // The student's heat, which multiplies the gold they earn; shown as a flame in
+        // the nav bar once it is above 1.
+        "heat": rewards.map_or(1.0, |rewards| rewards.heat),
         "lastAward": "",
         // The gold earned so far that the sound of coins has been played for.
         "_goldHeard": 0,
@@ -1686,10 +1678,8 @@ async fn exercise(
             root,
             title: exercise.name,
             crumbs: vec![HOME, SKILLS, exercise.skill.crumb(), exercise.crumb()],
-            gold: gold_balance(&db, &student).await?,
-            // Gold earned in the exercise is recorded as it is earned, so the balance
-            // rises with it.
-            gold_earned_signal: Some("gold"),
+            // Gold and heat are recorded as they are earned, so the nav bar follows them.
+            rewards: rewards.map(|rewards| Rewards { live: true, ..rewards }),
             student: Some(student),
             head: Some(html! {
                 link rel="stylesheet" href={ (root) "assets/style-question.css" };
@@ -1992,7 +1982,7 @@ fn session_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>,
 /// Checks a key press against the next digit of the answer, in the op's typing order.
 /// A correct digit is added to the answer; once the answer is complete it is shown
 /// briefly with the gold it earned, then a new question is sent. Any other printable
-/// character is shown briefly in red in the next answer box, then cleared, and forfeits
+/// character is shown briefly in red in the next answer box, then cleared, and halves
 /// the gold for the question. A wrong key beyond the question's [`max_errors`] fails
 /// it instead: its correct answer is shown on a red card, it earns no gold or practice
 /// time, and then a new question is sent. Keys that aren't printable characters are
@@ -2072,16 +2062,29 @@ async fn exercise_key(
         }
         signals.to_string()
     };
-    let gold = if state.mistake || failed {
-        0
-    } else {
-        gold_for(state.elapsed, expected.len())
-    };
     let practice_ms = if failed {
         0.0
     } else {
         practice_for(state.elapsed, expected.len())
     };
+    // The student's practice today before this answer, which sets their heat. Only a
+    // recorded, completed answer earns gold for heat to multiply.
+    let practice_ms_today = match session {
+        Some(_) if complete => {
+            Some(db::practice_ms_on_day(&db, &student.id, db::now_ms()).await? as f64)
+        }
+        _ => None,
+    };
+    let heat = practice_ms_today.map_or(1.0, gold::heat);
+    let gold = if failed {
+        0
+    } else {
+        // A mistake means at least one wrong key, even if the count was lost.
+        let errors = state.errors.max(u32::from(state.mistake));
+        gold::gold_for(state.elapsed, expected.len(), errors, heat)
+    };
+    // The heat after this answer's practice, for the nav bar's flame.
+    let heat_after = practice_ms_today.map(|today| gold::heat(today + practice_ms));
     if let Some(session_id) = session {
         let asked = db::Asked {
             session_id,
@@ -2169,12 +2172,16 @@ async fn exercise_key(
         }
         // The question is over: show its answer, typed or failed, for a moment.
         if complete {
-            yield Ok(Event::from(PatchSignals::new(with_session(json!({
+            let mut signals = json!({
                 "answer": typed,
                 "gold": state.gold.saturating_add(gold),
                 "lastAward": format!("+{gold} ({} ms)", state.elapsed.floor()),
                 "answered": state.question,
-            })))));
+            });
+            if let Some(heat) = heat_after {
+                signals["heat"] = json!(heat);
+            }
+            yield Ok(Event::from(PatchSignals::new(with_session(signals))));
             tokio::time::sleep(SHOW_ANSWER_FOR).await;
         } else {
             yield Ok(Event::from(PatchSignals::new(with_session(json!({
@@ -2257,30 +2264,63 @@ struct Layout {
     state: Option<Markup>,
     /// Shown in the middle of the nav bar, such as the gold earned in an exercise.
     status: Option<Markup>,
-    /// The current student's gold balance when the page was loaded, shown just left of
-    /// their name. None for the guest, whose practice is not recorded.
-    gold: Option<i64>,
-    /// A signal of gold earned since the page was loaded, added to the balance shown so
-    /// it rises as gold is earned.
-    gold_earned_signal: Option<&'static str>,
+    /// The current student's gold and heat, shown just left of their name. None for the
+    /// guest, whose practice is not recorded.
+    rewards: Option<Rewards>,
 }
 
-/// The student's gold balance, for the nav bar. None for the guest, whose practice is not
-/// recorded.
-async fn gold_balance(db: &SqlitePool, student: &Student) -> sqlx::Result<Option<i64>> {
+/// A registered student's gold balance and heat when a page is loaded.
+#[derive(Clone, Copy)]
+struct Rewards {
+    gold: i64,
+    heat: f64,
+    /// Whether the page has `gold` and `heat` signals, of the gold earned since it was
+    /// loaded and the heat now, for the nav bar to follow.
+    live: bool,
+}
+
+/// The student's gold balance and heat, for the nav bar. None for the guest, whose
+/// practice is not recorded.
+async fn rewards(db: &SqlitePool, student: &Student) -> sqlx::Result<Option<Rewards>> {
     if student.id == db::GUEST_ID {
         return Ok(None);
     }
-    Ok(Some(db::gold_balance(db, &student.id).await?))
+    let practice_ms_today = db::practice_ms_on_day(db, &student.id, db::now_ms()).await?;
+    Ok(Some(Rewards {
+        gold: db::gold_balance(db, &student.id).await?,
+        heat: gold::heat(practice_ms_today as f64),
+        live: false,
+    }))
 }
 
-/// The student's gold balance in the nav bar, risen by `earned_signal` when given.
-fn gold_view(gold: i64, earned_signal: Option<&str>) -> Markup {
+/// The student's heat, as a flame once it is above where each day starts, then their gold
+/// balance, for the nav bar.
+fn rewards_view(rewards: Rewards) -> Markup {
+    let Rewards { gold, heat, live } = rewards;
+    let heat_label = format!("Heat: gold ×{heat}");
     html! {
+        @if live {
+            // Shown by Datastar as the heat changes; hidden at first unless the student
+            // is already heated, so it never flashes while loading.
+            span."heat"
+                style=[(!gold::is_heated(heat)).then_some("display: none")]
+                data-show="$heat > 1"
+                title=(heat_label)
+                "data-attr:title"="'Heat: gold ×' + $heat"
+            {
+                span aria-hidden="true" { "🔥" }
+                span."visually-hidden" data-text="'Heat: gold ×' + $heat" { (heat_label) }
+            }
+        } @else if gold::is_heated(heat) {
+            span."heat" title=(heat_label) {
+                span aria-hidden="true" { "🔥" }
+                span."visually-hidden" { (heat_label) }
+            }
+        }
         span."gold-balance" title="Gold" {
             span."coin" aria-hidden="true" {}
             span."visually-hidden" { "Gold: " }
-            span."gold-value" data-text=[earned_signal.map(|signal| format!("{gold} + ${signal}"))] {
+            span."gold-value" data-text=[live.then(|| format!("{gold} + $gold"))] {
                 (gold)
             }
         }
@@ -2346,8 +2386,8 @@ fn page(layout: Layout, body: Markup) -> Markup {
                         @if let Some(status) = layout.status { (status) }
                     }
                     div."nav-student" {
-                        @if let Some(gold) = layout.gold {
-                            (gold_view(gold, layout.gold_earned_signal))
+                        @if let Some(rewards) = layout.rewards {
+                            (rewards_view(rewards))
                         }
                         @if let Some(student) = &layout.student { (student_menu(root, student)) }
                     }
@@ -2567,7 +2607,9 @@ mod tests {
             db::AnswerTotals {
                 questions: 1,
                 clean: 0,
-                gold: 0,
+                // Two digits are worth 50.5; 0.6 s a digit multiplies that by 1.8, and
+                // the wrong key by 0.8: 72.72, rounded down.
+                gold: 72,
                 mean_ms: Some(1200.0)
             }
         );
@@ -3020,6 +3062,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_flame_shows_once_a_student_has_practiced_12_minutes_today() {
+        let db = db::open_in_memory().await.unwrap();
+        // About 3 seconds a question, so 400 questions are over 12 minutes of practice.
+        let long_practice = |days_ago| Practice {
+            questions: Some(400),
+            days_ago,
+            minutes_ago: 0,
+            mistake_rate: 0.0,
+            seconds_per_digit: 2.0,
+            slow_facts: Vec::new(),
+            missed_facts: Vec::new(),
+        };
+        for (student, days_ago) in [("erin", 0), ("orion", 1)] {
+            db::add_student(&db, student, student).await.unwrap();
+            simulate_exercise(&db, student, Some("mul-times-7"), &long_practice(days_ago))
+                .await
+                .unwrap();
+        }
+        let page = skills_page(&db, "erin").await;
+        assert!(page.contains("Heat: gold ×1.5"), "{page}");
+        // Heat starts again at 1 each day.
+        let page = skills_page(&db, "orion").await;
+        assert!(!page.contains("Heat:"), "{page}");
+    }
+
+    #[tokio::test]
     async fn each_skill_page_suggests_an_exercise_to_practice_next() {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
@@ -3217,13 +3285,5 @@ mod tests {
         // Boxes past the answer's digits aren't shown and have no place in the order.
         assert_eq!(typing_index(true, 2, 2), None);
         assert_eq!(typing_index(false, 1, 1), None);
-    }
-
-    #[test]
-    fn time_limits_grow_with_digits() {
-        assert_eq!(gold_for(240.0, 1), 5);
-        assert_eq!(gold_for(260.0, 1), 4);
-        assert_eq!(gold_for(490.0, 2), 5);
-        assert_eq!(gold_for(510.0, 2), 4);
     }
 }
