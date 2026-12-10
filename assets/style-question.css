@@ -87,3 +87,8 @@
 }
 .complete .choices { margin-top: 1.5rem; }
 .complete .choices .button + .button { margin-top: 0.5rem; }
+/* The facts a completed lesson shows need work, with the lessons that practice them. */
+.work-on { margin-top: 1.5rem; }
+.work-on h2 { margin: 0 0 0.25rem; font-size: 1.1rem; font-weight: 600; }
+.work-on .note { margin: 0 0 0.75rem; font-size: 0.9rem; }
+.work-on .choices li { margin: 0.5rem 0; }

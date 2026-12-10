@@ -728,21 +728,21 @@ fn goal_view(goal: mastery::Speed) -> Markup {
         section."goal" {
             p {
                 "Your speed goal: "
-                span."goal-badge" { span class={ "badge " (level.class()) } {} strong { (goal.name()) } }
+                span."goal-badge" { span class={ "level-badge " (level.class()) } {} strong { (goal.name()) } }
             }
             p."note" {
                 "Fill a lesson's bar by answering its facts correctly in "
                 (format!("{:.2}", goal.ms_per_digit() / 1000.0).trim_end_matches('0'))
                 " seconds or less for each digit."
             }
-            ul."legend" aria-label="Key" {
-                li { span."badge learning" {} "Learning" }
-                li { span."badge accurate" {} "Accurate" }
+            ul."goal-key" aria-label="Key" {
+                li { span."level-badge learning" {} "Learning" }
+                li { span."level-badge accurate" {} "Accurate" }
                 @for speed in mastery::Speed::ALL {
-                    li { span class={ "badge " (mastery::Level::Fluent(speed).class()) } {} (speed.name()) }
+                    li { span class={ "level-badge " (mastery::Level::Fluent(speed).class()) } {} (speed.name()) }
                 }
-                li { span."mark done" { "✓" } "At your goal" }
-                li { span."mark review" { "↻" } "Time to review" }
+                li { span."status-mark done" { "✓" } "At your goal" }
+                li { span."status-mark review" { "↻" } "Time to review" }
             }
         }
     }
@@ -774,13 +774,13 @@ fn lesson_button(lesson: &Lesson, progress: Option<&mastery::Progress>) -> Marku
             title=(status)
         {
             span."lesson-label" { (lesson.label) }
-            span."lesson-progress" aria-hidden="true" {
-                span class={ "badge " (lesson_progress.level.class()) } {}
-                span."bar" { span."fill" style={ "width: " (percent) "%" } {} }
+            span."lesson-status" aria-hidden="true" {
+                span class={ "level-badge " (lesson_progress.level.class()) } {}
+                span."status-bar" { span."status-fill" style={ "width: " (percent) "%" } {} }
                 @if lesson_progress.at_goal() {
-                    span."mark done" { "✓" }
+                    span."status-mark done" { "✓" }
                 } @else if lesson_progress.review_due {
-                    span."mark review" { "↻" }
+                    span."status-mark review" { "↻" }
                 }
             }
             span."visually-hidden" { (status) }
@@ -1607,8 +1607,8 @@ async fn lesson(
 const LESSON_SUMMARY_ID: &str = "lesson-summary";
 
 /// A summary of a completed lesson's answers: a chart of the digits per second of each
-/// question, then totals in tiles.
-fn lesson_summary(answers: &[db::SessionAnswer]) -> Markup {
+/// question, totals in tiles, then the facts to work on, from the student's speed `goal`.
+fn lesson_summary(lesson: &Lesson, answers: &[db::SessionAnswer], goal: mastery::Speed) -> Markup {
     let digits = |answer: &db::SessionAnswer| answer.answer.to_string().len();
     // Practice time counts each answer up to its limit, so a pause does not make a
     // question look slow.
@@ -1646,6 +1646,95 @@ fn lesson_summary(answers: &[db::SessionAnswer]) -> Markup {
                 div { dt { "Average time" } dd { (mean_time(&totals)) } }
                 div { dt { "Practice time" } dd { (practice_time(total_practice_ms.round() as i64)) } }
                 div { dt { "Digits per second" } dd { (format!("{speed:.2}")) } }
+            }
+            (work_on_view(lesson, answers, goal))
+        }
+    }
+}
+
+/// The facts a completed lesson's answers show need work, under the most specific
+/// lessons that practice them: those answered with a mistake, or slower on average than
+/// the student's speed `goal`. Knowing a fact in a focused lesson does not mean recalling
+/// it in a mix, so a mixed lesson's weak facts lead to focused practice; a focused
+/// lesson's lead back to itself. Empty when there are none.
+fn work_on_view(lesson: &Lesson, answers: &[db::SessionAnswer], goal: mastery::Speed) -> Markup {
+    /// A fact as first asked in the lesson, with totals over its answers.
+    struct Asked {
+        key: mastery::FactKey,
+        question: (Op, u8, u8),
+        mistakes: u32,
+        total_ms_per_digit: f64,
+        answers: u32,
+    }
+    impl Asked {
+        fn mean_ms_per_digit(&self) -> f64 {
+            self.total_ms_per_digit / f64::from(self.answers)
+        }
+    }
+    let mut facts: Vec<Asked> = Vec::new();
+    for answer in answers {
+        let (Some(op), Ok(x), Ok(y)) = (
+            Op::from_signal(&answer.op),
+            u8::try_from(answer.x),
+            u8::try_from(answer.y),
+        ) else {
+            continue;
+        };
+        let key = mastery::fact_key(op, x, y);
+        let index = match facts.iter().position(|fact| fact.key == key) {
+            Some(index) => index,
+            None => {
+                facts.push(Asked {
+                    key,
+                    question: (op, x, y),
+                    mistakes: 0,
+                    total_ms_per_digit: 0.0,
+                    answers: 0,
+                });
+                facts.len() - 1
+            }
+        };
+        // Up to the practice time an answer can credit, so a pause does not make a fact
+        // look slow.
+        let digits = answer.answer.to_string().len() as f64;
+        let fact = &mut facts[index];
+        fact.mistakes += u32::from(answer.mistake);
+        fact.total_ms_per_digit += (answer.elapsed_ms / digits).min(MAX_PRACTICE_PER_DIGIT_MS);
+        fact.answers += 1;
+    }
+    facts.retain(|fact| fact.mistakes > 0 || fact.mean_ms_per_digit() > goal.ms_per_digit());
+    // Most mistakes first, then slowest.
+    facts.sort_by(|a, b| {
+        b.mistakes
+            .cmp(&a.mistakes)
+            .then(b.mean_ms_per_digit().total_cmp(&a.mean_ms_per_digit()))
+    });
+    let asked: Vec<(Op, u8, u8)> = facts.iter().map(|fact| fact.question).collect();
+    let groups = advice::lessons_for(&asked);
+    if groups.is_empty() {
+        return html! {};
+    }
+    html! {
+        section."work-on" {
+            h2 { "Facts to work on" }
+            p."note" {
+                "Missed, or slower than your " (goal.name()) " goal. "
+                @if groups.iter().all(|(other, _)| other.slug == lesson.slug) {
+                    "Practice this lesson again to master them."
+                } @else {
+                    "Practice them on their own:"
+                }
+            }
+            ul."choices" {
+                @for (other, labels) in &groups {
+                    li {
+                        // Relative to this page, which is a lesson page.
+                        a."button" href=(other.slug) {
+                            span."lesson-name" { (other.name) }
+                            span."lesson-facts" { (labels.join(", ")) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1817,7 +1906,9 @@ async fn lesson_key(
     let finished = complete && earned >= LESSON_PRACTICE_MS;
     let summary = match session {
         Some(session_id) if finished => {
-            Some(lesson_summary(&db::session_answers(&db, session_id).await?).into_string())
+            let goal = student_progress(&db, &student.id).await?.goal;
+            let answers = db::session_answers(&db, session_id).await?;
+            Some(lesson_summary(lesson, &answers, goal).into_string())
         }
         _ => None,
     };
@@ -2387,6 +2478,69 @@ mod tests {
         assert_eq!(mean_time(&totals), "1.2 s");
     }
 
+    fn session_answer(
+        op: &str,
+        x: i64,
+        y: i64,
+        elapsed_ms: f64,
+        mistake: bool,
+    ) -> db::SessionAnswer {
+        let answer = Op::from_signal(op)
+            .and_then(|op| op.apply(x as u8, y as u8))
+            .unwrap();
+        db::SessionAnswer {
+            question_number: 1,
+            op: op.to_string(),
+            x,
+            y,
+            answer: answer.into(),
+            elapsed_ms,
+            mistake,
+            points: 1,
+        }
+    }
+
+    #[test]
+    fn a_mixed_lesson_sends_its_weak_facts_to_focused_lessons() {
+        let mixed = find_lesson("mul-random").unwrap();
+        let answers = [
+            session_answer("*", 8, 7, 800.0, true),
+            session_answer("*", 3, 4, 900.0, false),
+            // Slower than Gold's second per digit, though right.
+            session_answer("*", 6, 7, 2400.0, false),
+            // 1.5 seconds for each of its two digits.
+            session_answer("*", 9, 3, 3000.0, false),
+        ];
+        let summary = work_on_view(mixed, &answers, mastery::Speed::Gold).into_string();
+        assert!(summary.contains("Practice them on their own"), "{summary}");
+        assert!(summary.contains(r#"href="mul-times-7""#), "{summary}");
+        assert!(summary.contains("8 × 7, 6 × 7"), "{summary}");
+        // Times 3 and times 9 both have 9 × 3; the first listed wins.
+        assert!(summary.contains(r#"href="mul-times-3""#), "{summary}");
+        assert!(!summary.contains("3 × 4"), "{summary}");
+
+        // The same facts at a Bronze goal: only the mistake needs work.
+        let summary = work_on_view(mixed, &answers, mastery::Speed::Bronze).into_string();
+        assert!(summary.contains("8 × 7"), "{summary}");
+        assert!(!summary.contains("6 × 7"), "{summary}");
+
+        // Nothing to work on shows nothing.
+        let clean = [session_answer("*", 3, 4, 900.0, false)];
+        assert!(
+            work_on_view(mixed, &clean, mastery::Speed::Gold)
+                .into_string()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_focused_lesson_sends_its_weak_facts_back_to_itself() {
+        let times_7 = find_lesson("mul-times-7").unwrap();
+        let answers = [session_answer("*", 7, 8, 800.0, true)];
+        let summary = work_on_view(times_7, &answers, mastery::Speed::Gold).into_string();
+        assert!(summary.contains("Practice this lesson again"), "{summary}");
+    }
+
     async fn lessons_page(db: &SqlitePool, student_id: &str) -> String {
         let jar = CookieJar::new().add(Cookie::new(STUDENT_COOKIE, student_id.to_string()));
         let response = lessons(State(db.clone()), jar)
@@ -2424,7 +2578,7 @@ mod tests {
         // The guest's practice is not recorded, so there is no progress to show.
         let page = lessons_page(&db, db::GUEST_ID).await;
         assert!(!page.contains("Your speed goal"), "{page}");
-        assert!(!page.contains("lesson-progress"), "{page}");
+        assert!(!page.contains("lesson-status"), "{page}");
     }
 
     #[tokio::test]

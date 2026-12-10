@@ -6,7 +6,7 @@ Any project specific terms should be clarified here.
 |:-----|:-------------|:------------|
 | Student | | Registered users who practice math on the site |
 | Guest | | A student selection for practicing without a registered student; identified by the student id `guest` |
-| Fact | | A question as it is judged, such as 7 × 8, across every lesson that asks it; for addition and multiplication, 8 × 7 is the same fact |
+| Fact | | A question as it is judged, such as 7 × 8; for addition and multiplication, 8 × 7 is the same fact |
 | Level | | How well a fact or lesson is known: not started, learning, accurate, or fluent at a speed; see [Progress and Mastery](design.md#progress-and-mastery) |
 | Speed | Bronze, Silver, Gold, Platinum | A limit on the time per digit of an answer that a fluent fact or lesson is answered within |
 | Speed goal | Goal | The speed a student is working toward, set by their age and raised as they advance |

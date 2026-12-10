@@ -187,6 +187,43 @@ fn facts_for(lesson: &Lesson, candidates: &[Vec<&Lesson>], practiced: &[bool]) -
         .collect()
 }
 
+/// Groups facts under the most specific lessons that practice them, for up to
+/// [`LESSONS`] lessons, given in order of how much each needs practice. Each lesson chosen
+/// is the one that practices the most facts not yet grouped; the first lesson listed wins
+/// a tie. Facts are written as they are given, and each lesson's facts keep their order.
+pub fn lessons_for(facts: &[(Op, u8, u8)]) -> Vec<(&'static Lesson, Vec<String>)> {
+    let candidates: Vec<Vec<&'static Lesson>> = facts
+        .iter()
+        .map(|&(op, x, y)| most_specific_lessons(op, x, y))
+        .collect();
+    let mut grouped = vec![false; facts.len()];
+    let mut chosen = Vec::new();
+    while chosen.len() < LESSONS {
+        let mut best: Option<(&'static Lesson, Vec<usize>)> = None;
+        for lesson in ALL_LESSONS {
+            let indexes = facts_for(lesson, &candidates, &grouped);
+            if indexes.len() > best.as_ref().map_or(0, |(_, most)| most.len()) {
+                best = Some((lesson, indexes));
+            }
+        }
+        let Some((lesson, indexes)) = best else {
+            break;
+        };
+        for &i in &indexes {
+            grouped[i] = true;
+        }
+        let labels = indexes
+            .iter()
+            .map(|&i| {
+                let (op, x, y) = facts[i];
+                format!("{x} {} {y}", op.symbol())
+            })
+            .collect();
+        chosen.push((lesson, labels));
+    }
+    chosen
+}
+
 /// The most specific lessons that ask a fact, either way round for ops where that gives
 /// the same answer: those with the fewest questions, such as times 7 and times 8 for
 /// 7 × 8, rather than random multiplication.
@@ -332,6 +369,28 @@ mod tests {
                 "mul-times-7",
                 vec!["6 × 7".to_string(), "7 × 9".to_string()]
             )]
+        );
+    }
+
+    #[test]
+    fn facts_are_grouped_under_the_fewest_specific_lessons() {
+        let grouped: Vec<(&str, Vec<String>)> = lessons_for(&[
+            (Op::Multiply, 8, 7),
+            (Op::Divide, 48, 6),
+            (Op::Multiply, 6, 7),
+        ])
+        .into_iter()
+        .map(|(lesson, facts)| (lesson.slug, facts))
+        .collect();
+        assert_eq!(
+            grouped,
+            [
+                (
+                    "mul-times-7",
+                    vec!["8 × 7".to_string(), "6 × 7".to_string()]
+                ),
+                ("div-by-6", vec!["48 ÷ 6".to_string()]),
+            ]
         );
     }
 

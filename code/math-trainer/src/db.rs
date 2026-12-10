@@ -501,6 +501,10 @@ pub async fn days_since_practice(db: &SqlitePool, student_id: &str) -> sqlx::Res
 #[derive(Debug, PartialEq, sqlx::FromRow)]
 pub struct SessionAnswer {
     pub question_number: i64,
+    /// The op's ASCII value: `+`, `-`, `*` or `/`.
+    pub op: String,
+    pub x: i64,
+    pub y: i64,
     pub answer: i64,
     pub elapsed_ms: f64,
     pub mistake: bool,
@@ -510,7 +514,7 @@ pub struct SessionAnswer {
 /// A practice session's answered questions, in the order they were asked.
 pub async fn session_answers(db: &SqlitePool, session_id: i64) -> sqlx::Result<Vec<SessionAnswer>> {
     sqlx::query_as(
-        "SELECT question_number, answer, elapsed_ms, mistake, points \
+        "SELECT question_number, op, x, y, answer, elapsed_ms, mistake, points \
          FROM answers WHERE session_id = ? ORDER BY question_number",
     )
     .bind(session_id)
@@ -577,9 +581,12 @@ pub async fn practiced_lessons(db: &SqlitePool, student_id: &str) -> sqlx::Resul
     .await
 }
 
-/// One of a student's most recent answers to a fact, for judging how well they know it.
+/// One of a student's most recent answers to a fact in a lesson, for judging how well
+/// they know it.
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
 pub struct RecentAnswer {
+    /// The lesson the answer was given in.
+    pub lesson_slug: String,
     /// The op's ASCII value: `+`, `-`, `*` or `/`.
     pub op: String,
     /// The smaller number first for addition and multiplication, as in [`FactTotals`].
@@ -594,8 +601,8 @@ pub struct RecentAnswer {
     pub answered_at: i64,
 }
 
-/// A student's `count` most recent answers to each fact they answered, over all time,
-/// newest first within each fact.
+/// A student's `count` most recent answers to each fact they answered in each lesson,
+/// over all time, newest first within each fact and lesson.
 pub async fn recent_answers(
     db: &SqlitePool,
     student_id: &str,
@@ -603,7 +610,7 @@ pub async fn recent_answers(
 ) -> sqlx::Result<Vec<RecentAnswer>> {
     sqlx::query_as(
         "WITH facts AS ( \
-             SELECT a.id, a.op, \
+             SELECT a.id, s.lesson_slug, a.op, \
                  CASE WHEN a.op IN ('+', '*') THEN MIN(a.x, a.y) ELSE a.x END AS x, \
                  CASE WHEN a.op IN ('+', '*') THEN MAX(a.x, a.y) ELSE a.y END AS y, \
                  MIN(a.elapsed_ms / length(CAST(a.answer AS TEXT)), ?3) AS ms_per_digit, \
@@ -611,14 +618,14 @@ pub async fn recent_answers(
              FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
              WHERE s.student_id = ?1 \
          ) \
-         SELECT op, x, y, ms_per_digit, mistake, answered_at FROM ( \
+         SELECT lesson_slug, op, x, y, ms_per_digit, mistake, answered_at FROM ( \
              SELECT *, ROW_NUMBER() OVER ( \
-                 PARTITION BY op, x, y ORDER BY answered_at DESC, id DESC \
+                 PARTITION BY lesson_slug, op, x, y ORDER BY answered_at DESC, id DESC \
              ) AS recent \
              FROM facts \
          ) \
          WHERE recent <= ?2 \
-         ORDER BY op, x, y, recent",
+         ORDER BY lesson_slug, op, x, y, recent",
     )
     .bind(student_id)
     .bind(count)

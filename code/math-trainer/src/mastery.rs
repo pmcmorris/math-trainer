@@ -1,8 +1,11 @@
 //! How well a student knows each lesson, judged against fixed goals rather than against
 //! the student's own average, so that a lesson can be achieved.
 //!
-//! A fact, such as 7 × 8, is judged from its last [`RECENT_ANSWERS`] answers, from any
-//! lesson that asks it. It is accurate once it has enough answers with few mistakes, and
+//! A fact, such as 7 × 8, is judged for a lesson from its last [`RECENT_ANSWERS`] answers
+//! given in that lesson, or in a broader lesson that asks every fact the lesson does.
+//! Knowing 7 × 8 among the times 7 facts says little about recalling it among all the
+//! times tables, so practice in times 7 does not count toward random multiplication, nor
+//! toward times 8, but practice in random multiplication counts toward times 7. It is accurate once it has enough answers with few mistakes, and
 //! fluent at a [`Speed`] once it is also answered within that speed's time for each digit.
 //! A lesson reaches a level once nearly all of its facts have. Lessons with too many
 //! facts to answer each one several times are judged instead from a sample: the newest
@@ -11,7 +14,8 @@
 //! Each student has a speed goal: the speed for their age, raised one speed at a time as
 //! they reach it on most of the lessons they have practiced.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 
 use crate::{ALL_LESSONS, Lesson, Op, db};
 
@@ -231,8 +235,9 @@ struct Judged {
 }
 
 impl Judged {
-    fn of(lesson: &Lesson, facts: &HashMap<FactKey, Vec<Answer>>) -> Self {
-        let keys = lesson_facts(lesson);
+    /// Judges a lesson with the facts `keys` from the recent answers to them that count
+    /// toward it.
+    fn of(keys: &[FactKey], facts: &HashMap<FactKey, Vec<Answer>>) -> Self {
         let last_answered = keys
             .iter()
             .filter_map(|key| facts.get(key))
@@ -260,7 +265,7 @@ impl Judged {
             .iter()
             .filter_map(|key| facts.get(key).and_then(|answers| answers.first()))
             .collect();
-        sample.sort_by_key(|answer| std::cmp::Reverse(answer.answered_at));
+        sample.sort_by_key(|answer| Reverse(answer.answered_at));
         sample.truncate(SAMPLE_ANSWERS);
         let mut levels: Vec<Level> = sample.iter().map(|answer| answer.level()).collect();
         // Too few answers count as answers not yet given.
@@ -312,7 +317,7 @@ impl Progress {
 }
 
 /// Works out a student's progress from their [`RECENT_ANSWERS`] most recent answers to
-/// each fact, the slugs of the lessons they have practiced, their age in years if known,
+/// each fact in each lesson, the slugs of the lessons they have practiced, their age in years if known,
 /// and the time now in Unix milliseconds.
 pub fn progress(
     recent: Vec<db::RecentAnswer>,
@@ -320,7 +325,8 @@ pub fn progress(
     age: Option<u32>,
     now_ms: i64,
 ) -> Progress {
-    let mut facts: HashMap<FactKey, Vec<Answer>> = HashMap::new();
+    // The answers given in each lesson, by fact.
+    let mut given: HashMap<String, HashMap<FactKey, Vec<Answer>>> = HashMap::new();
     for answer in recent {
         let (Some(op), Ok(x), Ok(y)) = (
             Op::from_signal(&answer.op),
@@ -329,19 +335,28 @@ pub fn progress(
         ) else {
             continue;
         };
-        facts.entry(fact_key(op, x, y)).or_default().push(Answer {
-            ms_per_digit: answer.ms_per_digit,
-            mistake: answer.mistake,
-            answered_at: answer.answered_at,
-        });
+        given
+            .entry(answer.lesson_slug)
+            .or_default()
+            .entry(fact_key(op, x, y))
+            .or_default()
+            .push(Answer {
+                ms_per_digit: answer.ms_per_digit,
+                mistake: answer.mistake,
+                answered_at: answer.answered_at,
+            });
     }
-    let judged: Vec<Judged> = ALL_LESSONS
+    let facts: Vec<Vec<FactKey>> = ALL_LESSONS.iter().map(lesson_facts).collect();
+    let judged: Vec<Judged> = facts
         .iter()
-        .map(|lesson| Judged::of(lesson, &facts))
+        .map(|keys| {
+            let counted = counted_answers(keys, &facts, &given);
+            Judged::of(keys, &counted)
+        })
         .collect();
     let levels: Vec<Level> = judged.iter().map(Judged::level).collect();
-    // Practicing one lesson answers facts of others, so a lesson only counts toward the
-    // goal once it has been practiced itself.
+    // Practicing a broad lesson answers the facts of narrower ones, so a lesson only
+    // counts toward the goal once it has been practiced itself.
     let practiced_levels: Vec<Level> = ALL_LESSONS
         .iter()
         .zip(&levels)
@@ -362,6 +377,42 @@ pub fn progress(
         })
         .collect();
     Progress { goal, lessons }
+}
+
+/// The answers that count toward a lesson with the facts `keys`, newest first and at most
+/// [`RECENT_ANSWERS`] for each fact: those `given` in any lesson whose `facts` include all
+/// of the lesson's, the lesson itself among them. Recalling a fact among more facts is at
+/// least as hard, so it counts; recalling it among fewer, or other, facts does not.
+fn counted_answers(
+    keys: &[FactKey],
+    facts: &[Vec<FactKey>],
+    given: &HashMap<String, HashMap<FactKey, Vec<Answer>>>,
+) -> HashMap<FactKey, Vec<Answer>> {
+    let contexts: Vec<&HashMap<FactKey, Vec<Answer>>> = ALL_LESSONS
+        .iter()
+        .zip(facts)
+        .filter(|(_, other)| {
+            let other: HashSet<&FactKey> = other.iter().collect();
+            keys.iter().all(|key| other.contains(key))
+        })
+        .filter_map(|(lesson, _)| given.get(lesson.slug))
+        .collect();
+    let mut counted = HashMap::new();
+    for key in keys {
+        let mut answers: Vec<Answer> = contexts
+            .iter()
+            .filter_map(|context| context.get(key))
+            .flatten()
+            .copied()
+            .collect();
+        if answers.is_empty() {
+            continue;
+        }
+        answers.sort_by_key(|answer| Reverse(answer.answered_at));
+        answers.truncate(RECENT_ANSWERS as usize);
+        counted.insert(*key, answers);
+    }
+    counted
 }
 
 /// A student's speed goal: the speed for their age, raised one speed at a time while
@@ -409,8 +460,16 @@ mod tests {
 
     const NOW: i64 = 1_000 * DAY_MS;
 
-    fn answer(op: &str, x: i64, y: i64, ms_per_digit: f64, mistake: bool) -> db::RecentAnswer {
+    fn answer(
+        lesson: &str,
+        op: &str,
+        x: i64,
+        y: i64,
+        ms_per_digit: f64,
+        mistake: bool,
+    ) -> db::RecentAnswer {
         db::RecentAnswer {
+            lesson_slug: lesson.to_string(),
             op: op.to_string(),
             x,
             y,
@@ -425,7 +484,9 @@ mod tests {
         lesson_facts(find_lesson(slug).unwrap())
             .into_iter()
             .flat_map(|(op, x, y)| {
-                (0..5).map(move |_| answer(op.signal(), x.into(), y.into(), ms_per_digit, false))
+                (0..5).map(move |_| {
+                    answer(slug, op.signal(), x.into(), y.into(), ms_per_digit, false)
+                })
             })
             .collect()
     }
@@ -438,9 +499,12 @@ mod tests {
         progress.of(find_lesson(slug).unwrap()).level
     }
 
-    fn times(n: i64, ms_per_digit: f64) -> Vec<db::RecentAnswer> {
+    /// Five answers to each fact of the times `n` table, given in `lesson`.
+    fn times(lesson: &str, n: i64, ms_per_digit: f64) -> Vec<db::RecentAnswer> {
         (2..=9)
-            .flat_map(|y| (0..5).map(move |_| answer("*", n.min(y), n.max(y), ms_per_digit, false)))
+            .flat_map(|y| {
+                (0..5).map(move |_| answer(lesson, "*", n.min(y), n.max(y), ms_per_digit, false))
+            })
             .collect()
     }
 
@@ -482,21 +546,54 @@ mod tests {
     }
 
     #[test]
-    fn facts_are_shared_by_the_lessons_that_ask_them() {
-        let progress = progress(times(7, 900.0), &[], Some(10), NOW);
+    fn practice_in_a_lesson_does_not_count_toward_broader_or_other_lessons() {
+        let progress = progress(times("mul-times-7", 7, 900.0), &[], Some(10), NOW);
         assert_eq!(level(&progress, "mul-times-7"), Level::Fluent(Speed::Gold));
-        // Random multiplication is judged from a sample, which needs more facts than one
-        // times table, however often they are answered.
-        assert_eq!(level(&progress, "mul-random"), Level::Learning);
-        // Times 8 asks 7 × 8, but not yet its other facts.
-        assert_eq!(level(&progress, "mul-times-8"), Level::Learning);
-        assert_eq!(level(&progress, "mul-times-9"), Level::Learning);
-        assert_eq!(level(&progress, "add-single-no-carry"), Level::NotStarted);
+        // Random multiplication asks 7 × 8 among many more facts.
+        assert_eq!(level(&progress, "mul-random"), Level::NotStarted);
+        // Times 8 asks 7 × 8 among other facts than times 7 does.
+        assert_eq!(level(&progress, "mul-times-8"), Level::NotStarted);
+    }
+
+    #[test]
+    fn practice_in_a_broader_lesson_counts_toward_the_lessons_within_it() {
+        let multiplied = progress(times("mul-random", 7, 900.0), &[], Some(10), NOW);
+        assert_eq!(
+            level(&multiplied, "mul-times-7"),
+            Level::Fluent(Speed::Gold)
+        );
+        // Times 8 is within random multiplication too, and 7 × 8 is one of its facts.
+        assert_eq!(level(&multiplied, "mul-times-8"), Level::Learning);
+        // A sample needs more facts than one times table, however often they are answered.
+        assert_eq!(level(&multiplied, "mul-random"), Level::Learning);
+        // The mixed lesson asks every single-digit addition fact, among others.
+        let sums: Vec<_> = lesson_facts(find_lesson("add-single-no-carry").unwrap())
+            .into_iter()
+            .flat_map(|(_, x, y)| {
+                (0..5).map(move |_| answer("random", "+", x.into(), y.into(), 900.0, false))
+            })
+            .collect();
+        let mixed = progress(sums, &[], Some(10), NOW);
+        assert_eq!(
+            level(&mixed, "add-single-no-carry"),
+            Level::Fluent(Speed::Gold)
+        );
+    }
+
+    #[test]
+    fn the_newest_answers_count_whichever_lesson_gave_them() {
+        let mut answers = times("mul-random", 7, 3000.0);
+        for answer in &mut answers {
+            answer.answered_at -= DAY_MS;
+        }
+        answers.extend(times("mul-times-7", 7, 900.0));
+        let progress = progress(answers, &[], Some(10), NOW);
+        assert_eq!(level(&progress, "mul-times-7"), Level::Fluent(Speed::Gold));
     }
 
     #[test]
     fn a_lesson_reaches_a_level_once_nearly_all_its_facts_have() {
-        let mut answers = times(7, 900.0);
+        let mut answers = times("mul-times-7", 7, 900.0);
         // 7 × 9 is slow: 1 fact of 8 is too many to leave out.
         for answer in answers.iter_mut().filter(|answer| answer.y == 9) {
             answer.ms_per_digit = 1800.0;
@@ -516,11 +613,15 @@ mod tests {
         assert!(
             lesson_facts(find_lesson("add-double-single-carry").unwrap()).len() > MAX_JUDGED_FACTS
         );
-        let few: Vec<_> = (10..20).map(|x| answer("+", 5, x, 900.0, false)).collect();
+        let few: Vec<_> = (10..20)
+            .map(|x| answer("add-double-single-carry", "+", 5, x, 900.0, false))
+            .collect();
         let judged = progress(few, &[], None, NOW);
         assert_eq!(level(&judged, "add-double-single-carry"), Level::Learning);
 
-        let many: Vec<_> = (10..50).map(|x| answer("+", 5, x, 900.0, false)).collect();
+        let many: Vec<_> = (10..50)
+            .map(|x| answer("add-double-single-carry", "+", 5, x, 900.0, false))
+            .collect();
         let judged = progress(many, &[], None, NOW);
         assert_eq!(
             level(&judged, "add-double-single-carry"),
@@ -533,8 +634,8 @@ mod tests {
         let mut answers = practiced("mul-times-2", 1200.0);
         answers.extend(practiced("mul-times-3", 1200.0));
         answers.extend(practiced("mul-times-4", 1200.0));
-        answers.push(answer("+", 2, 3, 1200.0, false));
-        answers.push(answer("-", 9, 3, 1200.0, false));
+        answers.push(answer("add-single-no-carry", "+", 2, 3, 1200.0, false));
+        answers.push(answer("sub-single-no-neg", "-", 9, 3, 1200.0, false));
         let mut lessons = slugs(&["mul-times-2", "mul-times-3", "mul-times-4"]);
         // At Silver on all three, so an 8-year-old moves on to Gold. Times 5 to 9 share
         // some of their facts, but were never practiced, so they do not hold it back.
@@ -568,7 +669,7 @@ mod tests {
 
     #[test]
     fn lessons_not_practiced_for_weeks_are_due_for_review() {
-        let answers = times(7, 900.0);
+        let answers = times("mul-times-7", 7, 900.0);
         let lesson = find_lesson("mul-times-7").unwrap();
         assert!(
             !progress(answers.clone(), &[], Some(10), NOW)

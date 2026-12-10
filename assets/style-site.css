@@ -141,7 +141,8 @@ main {
 .practice-days .day-off td { color: var(--text-muted); }
 /* The lessons for a student's weakest facts, on the lessons page: each button names the
    lesson, with the weak facts it practices below. */
-.practice-next .button { display: flex; flex-direction: column; gap: 0.2rem; }
+.practice-next .button,
+.work-on .button { display: flex; flex-direction: column; gap: 0.2rem; }
 .lesson-facts { color: var(--text-muted); font-size: 0.85rem; }
 .fact-lists {
     display: grid;
@@ -298,8 +299,8 @@ button:hover,
 .goal p { margin: 0.25rem 0; }
 .goal .note { font-size: 0.9rem; }
 .goal-badge { display: inline-flex; align-items: center; gap: 0.35rem; }
-.goal-badge .badge { width: 0.9rem; height: 0.9rem; }
-.legend {
+.goal-badge .level-badge { width: 0.9rem; height: 0.9rem; }
+.goal-key {
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
@@ -308,7 +309,7 @@ button:hover,
     color: var(--text-muted);
     font-size: 0.8rem;
 }
-.legend li { display: flex; align-items: center; gap: 0.35rem; margin: 0; }
+.goal-key li { display: flex; align-items: center; gap: 0.35rem; margin: 0; }
 .section-progress {
     margin: -0.5rem 0 0.75rem;
     color: var(--text-muted);
@@ -316,9 +317,9 @@ button:hover,
     text-align: center;
 }
 /* A lesson's level, as a colored dot, then a bar of how close it is to the speed goal. */
-.lesson-progress { display: flex; align-items: center; gap: 0.35rem; margin-top: 0.4rem; }
-.tiles .lesson-progress { padding-inline: 0.5rem; }
-.badge {
+.lesson-status { display: flex; align-items: center; gap: 0.35rem; margin-top: 0.4rem; }
+.tiles .lesson-status { padding-inline: 0.5rem; }
+.level-badge {
     flex: none;
     box-sizing: border-box;
     width: 0.7rem;
@@ -326,28 +327,28 @@ button:hover,
     border: 1.5px solid var(--border);
     border-radius: 50%;
 }
-.badge.learning { border-color: var(--learning); }
-.badge.accurate { background: var(--accurate); border-color: var(--accurate); }
-.badge.bronze { background: var(--bronze); border-color: var(--bronze); }
-.badge.silver { background: var(--silver); border-color: var(--silver); }
-.badge.gold { background: var(--gold); border-color: var(--gold); }
-.badge.platinum {
+.level-badge.learning { border-color: var(--learning); }
+.level-badge.accurate { background: var(--accurate); border-color: var(--accurate); }
+.level-badge.bronze { background: var(--bronze); border-color: var(--bronze); }
+.level-badge.silver { background: var(--silver); border-color: var(--silver); }
+.level-badge.gold { background: var(--gold); border-color: var(--gold); }
+.level-badge.platinum {
     background: var(--platinum);
     border-color: var(--platinum);
     box-shadow: 0 0 0.35rem var(--platinum);
 }
-.bar {
+.status-bar {
     flex: 1;
     height: 0.35rem;
     overflow: hidden;
     background: var(--border);
     border-radius: 1rem;
 }
-.bar .fill { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
-.mark { flex: none; font-size: 0.8rem; line-height: 1; }
-.mark.done { color: var(--done); }
-.mark.review { color: var(--learning); }
+.status-bar .status-fill { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.status-mark { flex: none; font-size: 0.8rem; line-height: 1; }
+.status-mark.done { color: var(--done); }
+.status-mark.review { color: var(--learning); }
 .lesson.at-goal { border-color: var(--done); }
-.lesson.at-goal .fill { background: var(--done); }
+.lesson.at-goal .status-fill { background: var(--done); }
 /* A lesson due for review keeps its level, faded until it is practiced again. */
-.lesson.review-due .badge { opacity: 0.45; }
+.lesson.review-due .level-badge { opacity: 0.45; }

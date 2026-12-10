@@ -47,7 +47,7 @@ Persistent data, such as students, progress, statistics, and practice sessions, 
 
 ### Judge mastery per fact against fixed speed goals
 A student's mastery of a lesson is worked out from their recent answers to each of its facts, not stored and not tracked per lesson.
-- Facts are shared between lessons, so practice in any lesson counts toward every lesson that asks the same fact.
+- Answers count toward a lesson only when given in it, or in a broader lesson that asks every fact it does, since recall within a small set of facts does not carry over to a mix; each answer records the lesson it was given in.
 - Mastery is measured against fixed speeds rather than the student's own average, so a lesson can be achieved; the student's average is still used to pick their weakest facts.
 - Each student's speed goal comes from their age and how far they have advanced, so it is worked out rather than set by hand.
 - Lessons are recommended, never locked.

@@ -14,8 +14,24 @@ The rules live in `code/math-trainer/src/mastery.rs`; the numbers below are its 
 
 ### Facts
 
-A fact, such as 7 × 8, is judged from its last 5 answers, from whichever lessons asked it.
+A fact, such as 7 × 8, is judged for a lesson from its last 5 answers that count toward that lesson.
 Addition and multiplication facts are the same either way round, so 8 × 7 counts toward 7 × 8.
+
+Answers count toward a lesson when they are given in that lesson, or in a broader lesson that asks every fact the lesson does.
+Recalling 7 × 8 among the times 7 facts says little about recalling it among all the times tables, so each mixed lesson is tracked on its own:
+
+- practice in Times 7 counts toward neither Random multiplication nor Times 8;
+- practice in Random multiplication counts toward Times 7, Times 8 and every other times table, since recalling a fact in a mix is at least as hard.
+
+```mermaid
+flowchart LR
+    random["Multiplication: random"] --> t7["Times 7"]
+    random --> t8["Times 8"]
+    mixed["Random (addition and subtraction)"] --> add["Addition: single digits"]
+    mixed --> sub["Subtraction: single digits"]
+```
+
+An arrow shows whose answers count toward which lesson.
 
 - Not started: never answered.
 - Learning: fewer than 3 answers, or more than 1 mistake among them.
@@ -34,11 +50,10 @@ Addition and multiplication facts are the same either way round, so 8 × 7 count
 ### Lessons
 
 A lesson reaches a level once 90% of its facts have.
-Because facts are shared, practicing Times 7 also moves Times 8 forward through 7 × 8.
 
 Lessons with more than 60 facts, such as two-digit addition and the random lessons, cannot have every fact answered several times.
 They are judged instead from a sample: the newest answer to each of the 50 facts answered most recently, needing at least 30 facts, and reaching a level once 80% of the sampled answers have.
-Taking one answer per fact means a sample shows breadth, so mastering one times table does not master random multiplication.
+Taking one answer per fact means a sample shows breadth, so answering one times table well within random multiplication does not master it.
 
 A lesson that is accurate or better but has not been practiced for 21 days is due for review.
 It keeps its level, shown faded, so review is a reminder rather than a loss.
@@ -61,9 +76,15 @@ For a registered student, the lessons page shows:
 
 Guest practice is not recorded, so the guest sees the lessons without progress.
 
+### After a Lesson
+
+When a recorded lesson is complete, its summary lists the facts to work on: those answered with a mistake, or slower on average than the student's speed goal.
+They are grouped under the most specific lessons that practice them, at most 3, each lesson chosen to practice the most facts not yet grouped.
+After a mixed lesson, this sends a student who stumbles on 7 × 8 and 6 × 7 to Times 7; after a focused lesson, it sends them back to the same lesson.
+
 ### Planned
 
 - A suggested path through the lessons, such as times 2, 5 and 10 before times 6 to 9, and divide by n after times n, used for recommendations without locking lessons.
 - Practice Next recommendations of three kinds: keep going on a lesson in progress, review a lesson that is due, and start the next lesson on the path.
 - A fact map on the welcome page, a times table and addition grid colored by each fact's level.
-- Progress after a lesson: a level reached, or how many facts are left to the next level.
+- More progress after a lesson: a level reached, or how many facts are left to the next level.
