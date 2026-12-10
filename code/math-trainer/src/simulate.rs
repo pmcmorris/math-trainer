@@ -7,7 +7,7 @@ use sqlx::SqlitePool;
 
 use crate::{
     ALL_EXERCISES, EXERCISE_QUESTIONS, Exercise, Op, Question, SHOW_ANSWER_FOR, db, find_exercise,
-    points_for, practice_for, typing_order,
+    gold_for, practice_for, typing_order,
 };
 
 /// The chance that the simulated student pauses on a question, to try out the limit on
@@ -97,7 +97,7 @@ pub struct Simulated {
     pub questions: u32,
     /// Questions with a wrong key.
     pub mistakes: u32,
-    pub points: u32,
+    pub gold: u32,
 }
 
 /// A recording planned for a simulated exercise, at milliseconds from the exercise's start.
@@ -116,7 +116,7 @@ enum Planned {
         answer: u8,
         elapsed_ms: f64,
         mistake: bool,
-        points: u32,
+        gold: u32,
         practice_ms: f64,
         at: f64,
     },
@@ -177,7 +177,7 @@ pub async fn simulate_exercise(
         exercise_name: exercise.name,
         questions: 0,
         mistakes: 0,
-        points: 0,
+        gold: 0,
     };
     for planned in plan {
         match planned {
@@ -198,7 +198,7 @@ pub async fn simulate_exercise(
                 answer,
                 elapsed_ms,
                 mistake,
-                points,
+                gold,
                 practice_ms,
                 at,
             } => {
@@ -208,13 +208,13 @@ pub async fn simulate_exercise(
                     elapsed_ms,
                     mistake,
                     failed: false,
-                    points,
+                    gold,
                     practice_ms,
                 };
                 db::record_answer(db, &answered, time(at)).await?;
                 simulated.questions += 1;
                 simulated.mistakes += u32::from(mistake);
-                simulated.points += points;
+                simulated.gold += gold;
             }
         }
     }
@@ -278,10 +278,10 @@ fn plan_exercise(exercise: &Exercise, practice: &Practice) -> Vec<Planned> {
                 at: asked_at + wrong_elapsed_ms,
             });
         }
-        let points = if mistake {
+        let gold = if mistake {
             0
         } else {
-            points_for(elapsed_ms, digits)
+            gold_for(elapsed_ms, digits)
         };
         plan.push(Planned::Answer {
             number,
@@ -289,7 +289,7 @@ fn plan_exercise(exercise: &Exercise, practice: &Practice) -> Vec<Planned> {
             answer,
             elapsed_ms,
             mistake,
-            points,
+            gold,
             practice_ms: practice_for(elapsed_ms, digits),
             at: asked_at + elapsed_ms,
         });
@@ -390,7 +390,7 @@ mod tests {
         let stats = db::student_stats(&db, "erin", 0).await.unwrap();
         assert_eq!(stats.totals.questions, 30);
         assert_eq!(stats.totals.clean, i64::from(30 - simulated.mistakes));
-        assert_eq!(stats.totals.points, i64::from(simulated.points));
+        assert_eq!(stats.totals.gold, i64::from(simulated.gold));
         assert_eq!(stats.sessions, 1);
         assert_eq!(stats.days, 1);
         assert_eq!(db::days_since_practice(&db, "erin").await.unwrap(), Some(2));

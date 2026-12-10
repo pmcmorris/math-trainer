@@ -218,9 +218,9 @@ pub struct Answered<'a> {
     /// Whether any wrong key was pressed for the question.
     pub mistake: bool,
     /// Whether the question was failed, by pressing more wrong keys than it allows, rather
-    /// than answered. A failed question has a mistake, no points and no practice time.
+    /// than answered. A failed question has a mistake, no gold and no practice time.
     pub failed: bool,
-    pub points: u32,
+    pub gold: u32,
     /// Milliseconds of practice the question credits to its session: its elapsed time,
     /// up to the question's limit, plus the time its answer is shown.
     pub practice_ms: f64,
@@ -236,13 +236,13 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>, at: i64) ->
         elapsed_ms,
         mistake,
         failed,
-        points,
+        gold,
         practice_ms,
     } = answered;
     let mut tx = db.begin().await?;
     let inserted = sqlx::query(
         "INSERT INTO answers \
-         (session_id, question_number, op, x, y, answer, elapsed_ms, mistake, failed, points, \
+         (session_id, question_number, op, x, y, answer, elapsed_ms, mistake, failed, gold, \
           answered_at) \
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
          ON CONFLICT (session_id, question_number) DO NOTHING",
@@ -256,7 +256,7 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>, at: i64) ->
     .bind(elapsed_ms)
     .bind(mistake)
     .bind(failed)
-    .bind(points)
+    .bind(gold)
     .bind(at)
     .execute(&mut *tx)
     .await?;
@@ -313,7 +313,7 @@ pub struct AnswerTotals {
     pub questions: i64,
     /// Questions answered without any wrong key.
     pub clean: i64,
-    pub points: i64,
+    pub gold: i64,
     /// Mean milliseconds per question, if any were answered.
     pub mean_ms: Option<f64>,
 }
@@ -352,7 +352,7 @@ macro_rules! answer_totals {
     () => {
         "COUNT(a.id) AS questions, \
          COALESCE(SUM(a.mistake = 0), 0) AS clean, \
-         COALESCE(SUM(a.points), 0) AS points, \
+         COALESCE(SUM(a.gold), 0) AS gold, \
          AVG(CASE WHEN a.failed = 0 THEN a.elapsed_ms END) AS mean_ms"
     };
 }
@@ -435,7 +435,7 @@ pub struct DayTotals {
     pub clean: i64,
     /// Digits in the answers to the day's questions.
     pub digits: i64,
-    pub points: i64,
+    pub gold: i64,
 }
 
 /// A student's practice on each day from the first day they practiced on at or after
@@ -455,12 +455,12 @@ pub async fn daily_totals(
                  SUM(q.questions) AS questions, \
                  SUM(q.clean) AS clean, \
                  SUM(q.digits) AS digits, \
-                 SUM(q.points) AS points \
+                 SUM(q.gold) AS gold \
              FROM practice_sessions s \
              JOIN (SELECT session_id, COUNT(*) AS questions, \
                        SUM(mistake = 0) AS clean, \
                        SUM(length(CAST(answer AS TEXT))) AS digits, \
-                       SUM(points) AS points \
+                       SUM(gold) AS gold \
                    FROM answers GROUP BY session_id) q ON q.session_id = s.id \
              WHERE s.student_id = ?1 AND s.started_at >= ?2 \
              GROUP BY 1 \
@@ -477,7 +477,7 @@ pub async fn daily_totals(
              COALESCE(p.questions, 0) AS questions, \
              COALESCE(p.clean, 0) AS clean, \
              COALESCE(p.digits, 0) AS digits, \
-             COALESCE(p.points, 0) AS points \
+             COALESCE(p.gold, 0) AS gold \
          FROM days d LEFT JOIN practiced p ON p.date = d.date \
          WHERE d.date IS NOT NULL \
          ORDER BY d.date DESC",
@@ -503,6 +503,19 @@ pub async fn days_since_practice(db: &SqlitePool, student_id: &str) -> sqlx::Res
     .await
 }
 
+/// The gold a student has to spend: all the gold their answers have earned, over all
+/// time.
+pub async fn gold_balance(db: &SqlitePool, student_id: &str) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(SUM(a.gold), 0) \
+         FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
+         WHERE s.student_id = ?",
+    )
+    .bind(student_id)
+    .fetch_one(db)
+    .await
+}
+
 /// One answered question of a practice session.
 #[derive(Debug, PartialEq, sqlx::FromRow)]
 pub struct SessionAnswer {
@@ -516,13 +529,13 @@ pub struct SessionAnswer {
     pub mistake: bool,
     /// Whether the question was failed rather than answered.
     pub failed: bool,
-    pub points: i64,
+    pub gold: i64,
 }
 
 /// A practice session's answered questions, in the order they were asked.
 pub async fn session_answers(db: &SqlitePool, session_id: i64) -> sqlx::Result<Vec<SessionAnswer>> {
     sqlx::query_as(
-        "SELECT question_number, op, x, y, answer, elapsed_ms, mistake, failed, points \
+        "SELECT question_number, op, x, y, answer, elapsed_ms, mistake, failed, gold \
          FROM answers WHERE session_id = ? ORDER BY question_number",
     )
     .bind(session_id)
@@ -728,7 +741,7 @@ mod tests {
         let days = daily_totals(&db, "erin", 0).await.unwrap();
         let summary: Vec<(i64, i64, i64, i64)> = days
             .iter()
-            .map(|day| (day.practice_ms, day.questions, day.clean, day.points))
+            .map(|day| (day.practice_ms, day.questions, day.clean, day.gold))
             .collect();
         // Newest first: today, two days off, then the day with two sessions.
         assert_eq!(
@@ -843,7 +856,7 @@ mod tests {
             elapsed_ms,
             mistake,
             failed: false,
-            points: if mistake { 0 } else { 4 },
+            gold: if mistake { 0 } else { 4 },
             practice_ms: elapsed_ms.min(10_000.0),
         }
     }
@@ -947,7 +960,7 @@ mod tests {
             AnswerTotals {
                 questions: 3,
                 clean: 2,
-                points: 8,
+                gold: 8,
                 mean_ms: Some(2000.0)
             }
         );
@@ -967,7 +980,7 @@ mod tests {
                     AnswerTotals {
                         questions: 2,
                         clean: 1,
-                        points: 4,
+                        gold: 4,
                         mean_ms: Some(1500.0)
                     }
                 ),
@@ -976,7 +989,7 @@ mod tests {
                     AnswerTotals {
                         questions: 1,
                         clean: 1,
-                        points: 4,
+                        gold: 4,
                         mean_ms: Some(3000.0)
                     }
                 ),

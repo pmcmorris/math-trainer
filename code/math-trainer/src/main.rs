@@ -167,8 +167,8 @@ async fn run(db: &sqlx::SqlitePool, command: Command) -> anyhow::Result<()> {
                 days => format!("{days} days ago"),
             };
             println!(
-                "simulated {} for {student} {when}: {} questions, {} with mistakes, {} points",
-                simulated.exercise_name, simulated.questions, simulated.mistakes, simulated.points
+                "simulated {} for {student} {when}: {} questions, {} with mistakes, {} gold",
+                simulated.exercise_name, simulated.questions, simulated.mistakes, simulated.gold
             );
         }
     }

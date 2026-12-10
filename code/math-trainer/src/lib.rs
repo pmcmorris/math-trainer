@@ -105,12 +105,17 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
         }),
         _ => None,
     };
+    let gold = match &student {
+        Some(student) => gold_balance(&db, student).await?,
+        None => None,
+    };
     Ok(page(
         Layout {
             root: "./",
             title: "Math Trainer",
             crumbs: vec![HOME],
             student: student.clone(),
+            gold,
             ..Layout::default()
         },
         html! {
@@ -343,7 +348,7 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
                             th scope="col" { "Date" }
                             th scope="col" { "Minutes" }
                             th scope="col" { "Questions" }
-                            th scope="col" { "Points" }
+                            th scope="col" { "Gold" }
                         }
                     }
                     tbody {
@@ -360,7 +365,7 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
                                     th scope="row" { (day_label(day)) }
                                     td { (practice_minutes(day.practice_ms)) }
                                     td { (day.questions) }
-                                    td { (day.points) }
+                                    td { (day.gold) }
                                 }
                             }
                         }
@@ -378,7 +383,7 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
                         th scope="col" { "Questions" }
                         th scope="col" { "Accuracy" }
                         th scope="col" { "Average time" }
-                        th scope="col" { "Points" }
+                        th scope="col" { "Gold" }
                     }
                 }
                 tbody {
@@ -388,7 +393,7 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
                             td { (totals.questions) }
                             td { (accuracy(totals)) }
                             td { (mean_time(totals)) }
-                            td { (totals.points) }
+                            td { (totals.gold) }
                         }
                     }
                 }
@@ -403,7 +408,7 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
                 div { dt { "Questions" } dd { (totals.questions) } }
                 div { dt { "Accuracy" } dd { (accuracy(totals)) } }
                 div { dt { "Average time" } dd { (mean_time(totals)) } }
-                div { dt { "Points" } dd { (totals.points) } }
+                div { dt { "Gold" } dd { (totals.gold) } }
                 div { dt { "Practice time" } dd { (practice_time(stats.practice_ms)) } }
                 div { dt { (count.0) } dd { (count.1) } }
             }
@@ -443,7 +448,7 @@ fn picker(signal: &str, label: &str, options: &[(&str, &str)]) -> Markup {
     }
 }
 
-/// Charts of a period's practice minutes, questions, points, accuracy and speed on each
+/// Charts of a period's practice minutes, questions, gold, accuracy and speed on each
 /// day, oldest first.
 fn daily_charts(days: &[db::DayTotals]) -> Markup {
     // A week's days are labeled by weekday; longer runs by date, as fewer are labeled.
@@ -485,8 +490,8 @@ fn daily_charts(days: &[db::DayTotals]) -> Markup {
                 ))
             }
             figure {
-                figcaption { "Points" }
-                (chart::bars("Points per day", &points(|day| day.points as f64), "points"))
+                figcaption { "Gold" }
+                (chart::bars("Gold per day", &points(|day| day.gold as f64), "gold"))
             }
             figure {
                 figcaption { "Accuracy" }
@@ -619,6 +624,7 @@ async fn profile(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
             title: "Profile",
             crumbs: vec![HOME, PROFILE],
             student: Some(student.clone()),
+            gold: gold_balance(&db, &student).await?,
             ..Layout::default()
         },
         html! {
@@ -651,6 +657,7 @@ async fn skills(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Response
             root: "./",
             title: "Skills",
             crumbs: vec![HOME, SKILLS],
+            gold: gold_balance(&db, &student).await?,
             student: Some(student),
             ..Layout::default()
         },
@@ -732,6 +739,7 @@ async fn skill(
             root: "../",
             title: skill.name(),
             crumbs: vec![HOME, SKILLS, skill.crumb()],
+            gold: gold_balance(&db, &student).await?,
             student: Some(student),
             ..Layout::default()
         },
@@ -919,9 +927,9 @@ fn practice_for(elapsed_ms: f64, digits: usize) -> f64 {
     elapsed_ms.min(MAX_PRACTICE_PER_DIGIT_MS * digits as f64) + SHOW_ANSWER_FOR.as_millis() as f64
 }
 
-/// Points for a correct answer with no mistakes, by how long it took in milliseconds
+/// Gold for a correct answer with no mistakes, by how long it took in milliseconds
 /// to type all of its digits. The time limits grow with the number of digits.
-fn points_for(elapsed_ms: f64, digits: usize) -> u32 {
+fn gold_for(elapsed_ms: f64, digits: usize) -> u32 {
     let per_digit = elapsed_ms / digits as f64;
     match per_digit {
         t if t < 250.0 => 5,
@@ -1627,7 +1635,7 @@ async fn exercise(
         // which fails it: its answer is shown in red and no keys are taken.
         "errors": 0,
         "failed": false,
-        "score": 0,
+        "gold": 0,
         "lastAward": "",
         // Questions answered or failed so far, and whether that is all the exercise's
         // questions, which completes the exercise.
@@ -1653,7 +1661,7 @@ async fn exercise(
     let on_keydown = format!(
         "$finished || $sending || $failed || @post('{}/key', {{payload: {{\
         session: $session, question: $question, op: $op, x: $x, y: $y, answer: $answer, \
-        mistake: $mistake, errors: $errors, score: $score, \
+        mistake: $mistake, errors: $errors, gold: $gold, \
         elapsed: performance.now() - $askedAt, \
         key: evt.key, code: evt.code, \
         shift: evt.shiftKey, ctrl: evt.ctrlKey, alt: evt.altKey, meta: evt.metaKey, \
@@ -1667,6 +1675,10 @@ async fn exercise(
             root,
             title: exercise.name,
             crumbs: vec![HOME, SKILLS, exercise.skill.crumb(), exercise.crumb()],
+            gold: gold_balance(&db, &student).await?,
+            // Gold earned in the exercise is recorded as it is earned, so the balance
+            // rises with it.
+            gold_earned_signal: Some("gold"),
             student: Some(student),
             head: Some(html! {
                 link rel="stylesheet" href={ (root) "assets/style-question.css" };
@@ -1680,8 +1692,8 @@ async fn exercise(
                 {}
             }),
             status: Some(html! {
-                span."score" {
-                    "Score: " span."score-value" data-text="$score" { "0" }
+                span."gold" {
+                    "Earned: " span."gold-earned-value" data-text="$gold" { "0" } " gold"
                     " " span."last-award" data-text="$lastAward" {}
                 }
             }),
@@ -1731,8 +1743,8 @@ async fn exercise(
                 // Replaced by the exercise's chart and statistics when it is recorded.
                 div #(EXERCISE_SUMMARY_ID) {
                     p {
-                        "You scored " span."score-value" data-text="$score" { "0" }
-                        " points in " span data-text="$question" { "0" } " questions."
+                        "You earned " span."gold-earned-value" data-text="$gold" { "0" }
+                        " gold in " span data-text="$question" { "0" } " questions."
                     }
                 }
                 div."choices" {
@@ -1790,7 +1802,7 @@ fn exercise_summary(
     let totals = db::AnswerTotals {
         questions: answers.len() as i64,
         clean: answers.iter().filter(|answer| !answer.mistake).count() as i64,
-        points: answers.iter().map(|answer| answer.points).sum(),
+        gold: answers.iter().map(|answer| answer.gold).sum(),
         mean_ms: (!answered.is_empty()).then(|| {
             answered.iter().map(|answer| answer.elapsed_ms).sum::<f64>() / answered.len() as f64
         }),
@@ -1807,7 +1819,7 @@ fn exercise_summary(
             dl."stat-tiles" {
                 div { dt { "Questions" } dd { (totals.questions) } }
                 div { dt { "Accuracy" } dd { (accuracy(&totals)) } }
-                div { dt { "Points" } dd { (totals.points) } }
+                div { dt { "Gold" } dd { (totals.gold) } }
                 div { dt { "Average time" } dd { (mean_time(&totals)) } }
                 div { dt { "Practice time" } dd { (practice_time(total_practice_ms.round() as i64)) } }
                 div { dt { "Digits per second" } dd { (format!("{speed:.2}")) } }
@@ -1929,8 +1941,8 @@ struct KeyPress {
     /// Wrong keys pressed for this question so far.
     #[serde(default)]
     errors: u32,
-    // Score state
-    score: u32,
+    /// Gold earned in the exercise so far.
+    gold: u32,
     /// Milliseconds from the question appearing to this key press, measured by the browser.
     elapsed: f64,
     // Key press state
@@ -1962,10 +1974,10 @@ fn session_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>,
 
 /// Checks a key press against the next digit of the answer, in the op's typing order.
 /// A correct digit is added to the answer; once the answer is complete it is shown
-/// briefly with the points it earned, then a new question is sent. Any other printable
+/// briefly with the gold it earned, then a new question is sent. Any other printable
 /// character is shown briefly in red in the next answer box, then cleared, and forfeits
-/// the points for the question. A wrong key beyond the question's [`max_errors`] fails
-/// it instead: its correct answer is shown on a red card, it earns no points or practice
+/// the gold for the question. A wrong key beyond the question's [`max_errors`] fails
+/// it instead: its correct answer is shown on a red card, it earns no gold or practice
 /// time, and then a new question is sent. Keys that aren't printable characters are
 /// ignored.
 /// Completed answers and wrong keys are recorded in the page's practice session. Once
@@ -2043,10 +2055,10 @@ async fn exercise_key(
         }
         signals.to_string()
     };
-    let points = if state.mistake || failed {
+    let gold = if state.mistake || failed {
         0
     } else {
-        points_for(state.elapsed, expected.len())
+        gold_for(state.elapsed, expected.len())
     };
     let practice_ms = if failed {
         0.0
@@ -2079,7 +2091,7 @@ async fn exercise_key(
                 elapsed_ms: state.elapsed,
                 mistake: state.mistake || failed,
                 failed,
-                points,
+                gold,
                 practice_ms,
             };
             db::record_answer(&db, &answered, db::now_ms()).await?;
@@ -2142,8 +2154,8 @@ async fn exercise_key(
         if complete {
             yield Ok(Event::from(PatchSignals::new(with_session(json!({
                 "answer": typed,
-                "score": state.score.saturating_add(points),
-                "lastAward": format!("+{points} ({} ms)", state.elapsed.floor()),
+                "gold": state.gold.saturating_add(gold),
+                "lastAward": format!("+{gold} ({} ms)", state.elapsed.floor()),
                 "answered": state.question,
             })))));
             tokio::time::sleep(SHOW_ANSWER_FOR).await;
@@ -2226,8 +2238,36 @@ struct Layout {
     /// Datastar state for the page. It comes before the nav bar so the nav bar
     /// can bind to its signals.
     state: Option<Markup>,
-    /// Shown in the middle of the nav bar, such as an exercise's score.
+    /// Shown in the middle of the nav bar, such as the gold earned in an exercise.
     status: Option<Markup>,
+    /// The current student's gold balance when the page was loaded, shown just left of
+    /// their name. None for the guest, whose practice is not recorded.
+    gold: Option<i64>,
+    /// A signal of gold earned since the page was loaded, added to the balance shown so
+    /// it rises as gold is earned.
+    gold_earned_signal: Option<&'static str>,
+}
+
+/// The student's gold balance, for the nav bar. None for the guest, whose practice is not
+/// recorded.
+async fn gold_balance(db: &SqlitePool, student: &Student) -> sqlx::Result<Option<i64>> {
+    if student.id == db::GUEST_ID {
+        return Ok(None);
+    }
+    Ok(Some(db::gold_balance(db, &student.id).await?))
+}
+
+/// The student's gold balance in the nav bar, risen by `earned_signal` when given.
+fn gold_view(gold: i64, earned_signal: Option<&str>) -> Markup {
+    html! {
+        span."gold-balance" title="Gold" {
+            span."coin" aria-hidden="true" {}
+            span."visually-hidden" { "Gold: " }
+            span."gold-value" data-text=[earned_signal.map(|signal| format!("{gold} + ${signal}"))] {
+                (gold)
+            }
+        }
+    }
 }
 
 /// The student's name in the nav bar, which opens a menu of student actions.
@@ -2289,6 +2329,9 @@ fn page(layout: Layout, body: Markup) -> Markup {
                         @if let Some(status) = layout.status { (status) }
                     }
                     div."nav-student" {
+                        @if let Some(gold) = layout.gold {
+                            (gold_view(gold, layout.gold_earned_signal))
+                        }
                         @if let Some(student) = &layout.student { (student_menu(root, student)) }
                     }
                 }
@@ -2356,7 +2399,7 @@ mod tests {
             answer: answer.to_string(),
             mistake,
             errors: u32::from(mistake),
-            score: 0,
+            gold: 0,
             elapsed: 1200.0,
             key: key.to_string(),
             code: String::new(),
@@ -2376,7 +2419,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn too_many_wrong_keys_fail_a_question_without_points_or_time() {
+    async fn too_many_wrong_keys_fail_a_question_without_gold_or_time() {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
         // 7 × 8 = 56 has two digits, so it allows 4 wrong keys. The 4th is only shown.
@@ -2390,19 +2433,19 @@ mod tests {
         // The 5th fails it: the answer is shown, then the next question is asked.
         let mut failing = key_press(Some(1), "5", "9", true);
         failing.0.errors = 4;
-        failing.0.score = 7;
+        failing.0.gold = 7;
         let (_, events) = press_and_read(&db, signed_in("erin"), failing).await;
         assert!(events.contains(r#""failed":true"#), "{events}");
         assert!(events.contains(r#""answer":"56""#), "{events}");
-        assert!(!events.contains(r#""score""#), "{events}");
+        assert!(!events.contains(r#""gold""#), "{events}");
         assert!(events.contains(r#""question":2"#), "{events}");
         assert!(events.contains(r#""failed":false"#), "{events}");
 
-        // It is recorded as an answer with a mistake, no points and no practice time.
+        // It is recorded as an answer with a mistake, no gold and no practice time.
         let stats = db::student_stats(&db, "erin", 0).await.unwrap();
         assert_eq!(stats.totals.questions, 1);
         assert_eq!(stats.totals.clean, 0);
-        assert_eq!(stats.totals.points, 0);
+        assert_eq!(stats.totals.gold, 0);
         assert_eq!(stats.totals.mean_ms, None);
         let (failed, practice_ms): (bool, i64) = sqlx::query_as(
             "SELECT a.failed, s.practice_ms FROM answers a \
@@ -2507,7 +2550,7 @@ mod tests {
             db::AnswerTotals {
                 questions: 1,
                 clean: 0,
-                points: 0,
+                gold: 0,
                 mean_ms: Some(1200.0)
             }
         );
@@ -2547,7 +2590,7 @@ mod tests {
         let read = |session: serde_json::Value| {
             let mut signals = json!({
                 "question": 1, "op": "*", "x": 7, "y": 8, "answer": "", "mistake": false,
-                "score": 0, "elapsed": 100.0, "key": "5", "code": "", "shift": false,
+                "gold": 0, "elapsed": 100.0, "key": "5", "code": "", "shift": false,
                 "ctrl": false, "alt": false, "meta": false, "repeat": false,
             });
             if !session.is_null() {
@@ -2590,7 +2633,7 @@ mod tests {
             !events.contains(&format!(r#""question":{}"#, EXERCISE_QUESTIONS + 1)),
             "{events}"
         );
-        // The recorded exercise's summary replaces the plain score, with a point on the
+        // The recorded exercise's summary replaces the plain gold earned, with a point on the
         // chart for each of its 2 recorded questions.
         assert!(
             events.contains(r#"datastar-patch-elements"#)
@@ -2758,7 +2801,7 @@ mod tests {
             questions: 0,
             clean: 0,
             digits: 0,
-            points: 0,
+            gold: 0,
         };
         assert_eq!(day_label(&day("2026-12-07", 1)), "Mon, Dec 7");
         assert_eq!(day_label(&day("2026-01-31", 6)), "Sat, Jan 31");
@@ -2775,7 +2818,7 @@ mod tests {
         let totals = db::AnswerTotals {
             questions: 3,
             clean: 2,
-            points: 9,
+            gold: 9,
             mean_ms: Some(1234.0),
         };
         assert_eq!(accuracy(&totals), "67%");
@@ -2801,7 +2844,7 @@ mod tests {
             elapsed_ms,
             mistake,
             failed: false,
-            points: 1,
+            gold: 1,
         }
     }
 
@@ -2923,6 +2966,40 @@ mod tests {
         assert!(!page.contains("Your speed goal"), "{page}");
         assert!(!page.contains("exercise-status"), "{page}");
         assert!(!page.contains("Practice next"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn the_gold_balance_carries_forward_and_shows_by_the_students_name() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let mut earned = 0;
+        for days_ago in [3, 0] {
+            let practice = Practice {
+                questions: Some(20),
+                days_ago,
+                minutes_ago: 0,
+                mistake_rate: 0.0,
+                seconds_per_digit: 0.6,
+                slow_facts: Vec::new(),
+                missed_facts: Vec::new(),
+            };
+            earned += simulate_exercise(&db, "erin", Some("mul-times-7"), &practice)
+                .await
+                .unwrap()
+                .gold;
+        }
+        assert!(earned > 0);
+        let page = skills_page(&db, "erin").await;
+        let balance = page.split(r#"class="gold-balance""#).nth(1).expect("a balance");
+        assert!(
+            balance.contains(&format!(r#"<span class="gold-value">{earned}</span>"#)),
+            "{page}"
+        );
+        assert!(balance.contains("student-name"), "the balance comes before the name");
+
+        // The guest's practice is not recorded, so they have no gold.
+        let page = skills_page(&db, db::GUEST_ID).await;
+        assert!(!page.contains("gold-balance"), "{page}");
     }
 
     #[tokio::test]
@@ -3127,9 +3204,9 @@ mod tests {
 
     #[test]
     fn time_limits_grow_with_digits() {
-        assert_eq!(points_for(240.0, 1), 5);
-        assert_eq!(points_for(260.0, 1), 4);
-        assert_eq!(points_for(490.0, 2), 5);
-        assert_eq!(points_for(510.0, 2), 4);
+        assert_eq!(gold_for(240.0, 1), 5);
+        assert_eq!(gold_for(260.0, 1), 4);
+        assert_eq!(gold_for(490.0, 2), 5);
+        assert_eq!(gold_for(510.0, 2), 4);
     }
 }

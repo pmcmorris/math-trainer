@@ -1,10 +1,10 @@
 -- Initial schema: students, their practice sessions, and every answer and wrong key
--- they produce. Statistics such as accuracy, speed, and practice time are derived
--- from these rows rather than stored.
+-- they produce. Statistics such as accuracy, speed, practice time and gold balance are
+-- derived from these rows rather than stored.
 --
 -- Conventions:
 -- - Times are INTEGER Unix milliseconds (UTC).
--- - Lessons are defined in code, so they are referenced by slug, not by foreign key.
+-- - Exercises are defined in code, so they are referenced by slug, not by foreign key.
 -- - Ops use the same ASCII values as the `Op` serde names: + - * /
 
 -- Registered students. The guest is not stored; guest practice is not recorded.
@@ -12,14 +12,18 @@ CREATE TABLE students (
     -- Stable id used in the student cookie, such as `erin`.
     id TEXT PRIMARY KEY NOT NULL,
     name TEXT NOT NULL,
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    -- The month a student was born, which sets the speed goal they start with. Both are
+    -- empty when the birth month is not known.
+    birth_year INTEGER CHECK (birth_year BETWEEN 1900 AND 9999),
+    birth_month INTEGER CHECK (birth_month BETWEEN 1 AND 12)
 ) STRICT;
 
--- One visit to a lesson page, from loading it until the last answer given on it.
+-- One visit to an exercise page, from loading it until the last answer given on it.
 CREATE TABLE practice_sessions (
     id INTEGER PRIMARY KEY,
     student_id TEXT NOT NULL REFERENCES students (id) ON DELETE CASCADE,
-    lesson_slug TEXT NOT NULL,
+    exercise_slug TEXT NOT NULL,
     started_at INTEGER NOT NULL,
     -- Moved forward with every answer.
     ended_at INTEGER NOT NULL,
@@ -32,7 +36,8 @@ CREATE TABLE practice_sessions (
 CREATE INDEX practice_sessions_student_started
     ON practice_sessions (student_id, started_at);
 
--- A question answered in full. Recorded when its last digit is typed.
+-- A question answered in full, recorded when its last digit is typed, or failed by
+-- pressing more wrong keys than it allows.
 CREATE TABLE answers (
     id INTEGER PRIMARY KEY,
     session_id INTEGER NOT NULL REFERENCES practice_sessions (id) ON DELETE CASCADE,
@@ -41,12 +46,19 @@ CREATE TABLE answers (
     op TEXT NOT NULL CHECK (op IN ('+', '-', '*', '/')),
     x INTEGER NOT NULL,
     y INTEGER NOT NULL,
+    -- The correct answer; for a failed question, shown to the student but not typed.
     answer INTEGER NOT NULL,
-    -- Milliseconds from the question appearing to its last digit, measured by the browser.
+    -- Milliseconds from the question appearing to its last digit, or to the key that
+    -- failed it, measured by the browser.
     elapsed_ms REAL NOT NULL CHECK (elapsed_ms >= 0),
     -- Whether any wrong key was pressed for this question.
     mistake INTEGER NOT NULL CHECK (mistake IN (0, 1)),
-    points INTEGER NOT NULL CHECK (points >= 0),
+    -- Whether the question was failed. A failed question has a mistake, no gold and no
+    -- practice time, so the facts a student fails still count against them.
+    failed INTEGER NOT NULL DEFAULT 0 CHECK (failed IN (0, 1)),
+    -- Gold earned by the answer. A student's gold balance is the gold earned over all
+    -- their answers, carried forward from day to day.
+    gold INTEGER NOT NULL CHECK (gold >= 0),
     answered_at INTEGER NOT NULL,
     UNIQUE (session_id, question_number)
 ) STRICT;

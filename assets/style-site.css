@@ -55,7 +55,22 @@ main {
 .crumbs a:hover { text-decoration: underline; }
 .crumbs .separator { color: var(--text-muted); }
 .nav-status { color: var(--text-muted); }
-.nav-student { justify-self: end; }
+.nav-student { justify-self: end; display: flex; align-items: center; gap: 1rem; }
+/* The student's gold balance, just left of their name. */
+.gold-balance {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+.coin {
+    width: 0.9rem;
+    height: 0.9rem;
+    border-radius: 50%;
+    background: var(--gold);
+    box-shadow: inset 0 0 0 2px hsl(40 80% 42%);
+}
 .student-menu { position: relative; }
 .student-menu .student-name {
     padding: 0;

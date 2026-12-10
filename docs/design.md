@@ -17,10 +17,17 @@ Each is kept separate, since they differ in how they are presented, recorded and
 An exercise asks 20 questions, and is complete once the last is answered or failed; a bar under the question shows how many are done.
 Practice time is still recorded for statistics, but does not decide when an exercise ends.
 
-Answer digits are typed one at a time, in the op's typing order; a wrong key is shown briefly in red and costs the question its points.
+Answer digits are typed one at a time, in the op's typing order; a wrong key is shown briefly in red and costs the question its gold.
 So that pressing every key until one is right earns nothing, a question allows `floor(digits × 1.5) + 1` wrong keys: 2 for a one-digit answer, 4 for two digits, 5 for three.
 The next wrong key fails the question: the card turns red, the correct answer fills the boxes in green, no keys are taken, and after 2 seconds the next question is asked.
-A failed question earns no points and no practice time, and is recorded as an answer with a mistake, so the fact still counts against the student; for speed it counts as the slowest an answer can be.
+A failed question earns no gold and no practice time, and is recorded as an answer with a mistake, so the fact still counts against the student; for speed it counts as the slowest an answer can be.
+
+## Gold
+
+Each question answered without a wrong key earns gold, more for a faster answer: 5 for under 0.25 seconds a digit, down to 1 for the slowest.
+A student's gold balance is all the gold they have earned, carried forward from day to day, and is shown in the nav bar just left of their name; during an exercise it rises as gold is earned.
+Gold is meant to be spent in a store on rewards, which is planned but not built yet, so for now the balance only grows.
+Guest practice is not recorded, so the guest has no balance.
 
 ## Progress and Mastery
 

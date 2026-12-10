@@ -1,6 +1,6 @@
-.score span { color: var(--text); font-variant-numeric: tabular-nums; }
-.score .score-value { font-weight: 700; }
-.score .last-award { color: var(--text-muted); opacity: 0.75; font-size: 0.9em; }
+.gold-earned span { color: var(--text); font-variant-numeric: tabular-nums; }
+.gold-earned .gold-earned-value { font-weight: 700; }
+.gold-earned .last-award { color: var(--text-muted); opacity: 0.75; font-size: 0.9em; }
 .question-number {
     margin: 0 0 1.75rem;
     text-align: center;
