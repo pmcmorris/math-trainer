@@ -1,23 +1,23 @@
-//! How well a student knows each lesson, judged against fixed goals rather than against
-//! the student's own average, so that a lesson can be achieved.
+//! How well a student knows each exercise, judged against fixed goals rather than against
+//! the student's own average, so that an exercise can be achieved.
 //!
-//! A fact, such as 7 × 8, is judged for a lesson from its last [`RECENT_ANSWERS`] answers
-//! given in that lesson, or in a broader lesson that asks every fact the lesson does.
+//! A fact, such as 7 × 8, is judged for an exercise from its last [`RECENT_ANSWERS`] answers
+//! given in that exercise, or in a broader exercise that asks every fact the exercise does.
 //! Knowing 7 × 8 among the times 7 facts says little about recalling it among all the
 //! times tables, so practice in times 7 does not count toward random multiplication, nor
 //! toward times 8, but practice in random multiplication counts toward times 7. It is accurate once it has enough answers with few mistakes, and
 //! fluent at a [`Speed`] once it is also answered within that speed's time for each digit.
-//! A lesson reaches a level once nearly all of its facts have. Lessons with too many
+//! An exercise reaches a level once nearly all of its facts have. Exercises with too many
 //! facts to answer each one several times are judged instead from a sample: the newest
 //! answer to each of the facts answered most recently.
 //!
 //! Each student has a speed goal: the speed for their age, raised one speed at a time as
-//! they reach it on most of the lessons they have practiced.
+//! they reach it on most of the exercises they have practiced.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
-use crate::{ALL_LESSONS, Lesson, Op, db};
+use crate::{ALL_EXERCISES, Exercise, Op, db};
 
 /// Answers to each fact that judge it, most recent first.
 pub const RECENT_ANSWERS: u32 = 5;
@@ -28,31 +28,31 @@ const MIN_FACT_ANSWERS: usize = 3;
 /// Mistakes a fact may have in its recent answers and still be accurate.
 const MAX_FACT_MISTAKES: usize = 1;
 
-/// Share of a lesson's facts that must reach a level for the lesson to reach it.
+/// Share of an exercise's facts that must reach a level for the exercise to reach it.
 const FACT_SHARE: f64 = 0.9;
 
-/// Lessons with more facts than this are judged from a sample of recent answers.
+/// Exercises with more facts than this are judged from a sample of recent answers.
 const MAX_JUDGED_FACTS: usize = 60;
 
-/// Most recent answers that judge a sampled lesson, each to a different fact.
+/// Most recent answers that judge a sampled exercise, each to a different fact.
 const SAMPLE_ANSWERS: usize = 50;
 
-/// Answers to different facts a sampled lesson needs before it can reach a level beyond
+/// Answers to different facts a sampled exercise needs before it can reach a level beyond
 /// learning.
 const MIN_SAMPLE_ANSWERS: usize = 30;
 
-/// Share of a sampled lesson's answers that must reach a level for the lesson to reach
+/// Share of a sampled exercise's answers that must reach a level for the exercise to reach
 /// it. Lower than [`FACT_SHARE`], since one answer says less than several answers to a
 /// fact do.
 const SAMPLE_SHARE: f64 = 0.8;
 
-/// Days without practice after which an accurate or fluent lesson is due for review.
+/// Days without practice after which an accurate or fluent exercise is due for review.
 const REVIEW_AFTER_DAYS: i64 = 21;
 
-/// Lessons a student must have practiced before their speed goal can be raised.
+/// Exercises a student must have practiced before their speed goal can be raised.
 const MIN_PRACTICED_TO_ADVANCE: usize = 3;
 
-/// Share of the lessons a student has practiced that must reach their speed goal before
+/// Share of the exercises a student has practiced that must reach their speed goal before
 /// it is raised.
 const ADVANCE_SHARE: f64 = 0.75;
 
@@ -114,7 +114,7 @@ impl Speed {
     }
 }
 
-/// How well a fact or a lesson is known, from least to best.
+/// How well a fact or an exercise is known, from least to best.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
     NotStarted,
@@ -127,7 +127,7 @@ pub enum Level {
 }
 
 impl Level {
-    /// The levels a lesson can reach beyond learning, from best to least.
+    /// The levels an exercise can reach beyond learning, from best to least.
     fn achievements() -> impl Iterator<Item = Level> {
         Speed::ALL
             .into_iter()
@@ -209,25 +209,25 @@ fn fact_level(answers: &[Answer]) -> Level {
     Speed::of(median).map_or(Level::Accurate, Level::Fluent)
 }
 
-/// How well a student knows a lesson.
+/// How well a student knows an exercise.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LessonProgress {
+pub struct ExerciseProgress {
     pub level: Level,
-    /// How close the lesson is to the student's speed goal, from 0 to 1, which is reached.
+    /// How close the exercise is to the student's speed goal, from 0 to 1, which is reached.
     pub toward_goal: f64,
-    /// Whether the lesson is accurate or better but has not been practiced for
+    /// Whether the exercise is accurate or better but has not been practiced for
     /// [`REVIEW_AFTER_DAYS`] days.
     pub review_due: bool,
 }
 
-impl LessonProgress {
+impl ExerciseProgress {
     pub fn at_goal(&self) -> bool {
         self.toward_goal >= 1.0
     }
 }
 
-/// The judgements of a lesson: the levels of its facts, or of a sample of its answers,
-/// with the share of them that must reach a level for the lesson to reach it.
+/// The judgements of an exercise: the levels of its facts, or of a sample of its answers,
+/// with the share of them that must reach a level for the exercise to reach it.
 struct Judged {
     levels: Vec<Level>,
     share: f64,
@@ -235,7 +235,7 @@ struct Judged {
 }
 
 impl Judged {
-    /// Judges a lesson with the facts `keys` from the recent answers to them that count
+    /// Judges an exercise with the facts `keys` from the recent answers to them that count
     /// toward it.
     fn of(keys: &[FactKey], facts: &HashMap<FactKey, Vec<Answer>>) -> Self {
         let last_answered = keys
@@ -298,26 +298,26 @@ impl Judged {
     }
 }
 
-/// A student's progress through every lesson, and their speed goal.
+/// A student's progress through every exercise, and their speed goal.
 pub struct Progress {
     pub goal: Speed,
-    /// Progress on each lesson, in the order of [`ALL_LESSONS`].
-    lessons: Vec<LessonProgress>,
+    /// Progress on each exercise, in the order of [`ALL_EXERCISES`].
+    exercises: Vec<ExerciseProgress>,
 }
 
 impl Progress {
-    /// Progress on a lesson.
-    pub fn of(&self, lesson: &Lesson) -> LessonProgress {
-        let index = ALL_LESSONS
+    /// Progress on an exercise.
+    pub fn of(&self, exercise: &Exercise) -> ExerciseProgress {
+        let index = ALL_EXERCISES
             .iter()
-            .position(|other| other.slug == lesson.slug)
-            .expect("every lesson is in ALL_LESSONS");
-        self.lessons[index]
+            .position(|other| other.slug == exercise.slug)
+            .expect("every exercise is in ALL_EXERCISES");
+        self.exercises[index]
     }
 }
 
 /// Works out a student's progress from their [`RECENT_ANSWERS`] most recent answers to
-/// each fact in each lesson, the slugs of the lessons they have practiced, their age in years if known,
+/// each fact in each exercise, the slugs of the exercises they have practiced, their age in years if known,
 /// and the time now in Unix milliseconds.
 pub fn progress(
     recent: Vec<db::RecentAnswer>,
@@ -325,7 +325,7 @@ pub fn progress(
     age: Option<u32>,
     now_ms: i64,
 ) -> Progress {
-    // The answers given in each lesson, by fact.
+    // The answers given in each exercise, by fact.
     let mut given: HashMap<String, HashMap<FactKey, Vec<Answer>>> = HashMap::new();
     for answer in recent {
         let (Some(op), Ok(x), Ok(y)) = (
@@ -336,7 +336,7 @@ pub fn progress(
             continue;
         };
         given
-            .entry(answer.lesson_slug)
+            .entry(answer.exercise_slug)
             .or_default()
             .entry(fact_key(op, x, y))
             .or_default()
@@ -346,7 +346,7 @@ pub fn progress(
                 answered_at: answer.answered_at,
             });
     }
-    let facts: Vec<Vec<FactKey>> = ALL_LESSONS.iter().map(lesson_facts).collect();
+    let facts: Vec<Vec<FactKey>> = ALL_EXERCISES.iter().map(exercise_facts).collect();
     let judged: Vec<Judged> = facts
         .iter()
         .map(|keys| {
@@ -355,19 +355,19 @@ pub fn progress(
         })
         .collect();
     let levels: Vec<Level> = judged.iter().map(Judged::level).collect();
-    // Practicing a broad lesson answers the facts of narrower ones, so a lesson only
+    // Practicing a broad exercise answers the facts of narrower ones, so an exercise only
     // counts toward the goal once it has been practiced itself.
-    let practiced_levels: Vec<Level> = ALL_LESSONS
+    let practiced_levels: Vec<Level> = ALL_EXERCISES
         .iter()
         .zip(&levels)
-        .filter(|(lesson, _)| practiced.iter().any(|slug| slug == lesson.slug))
+        .filter(|(exercise, _)| practiced.iter().any(|slug| slug == exercise.slug))
         .map(|(_, level)| *level)
         .collect();
     let goal = goal(age, &practiced_levels);
-    let lessons = judged
+    let exercises = judged
         .iter()
         .zip(levels)
-        .map(|(judged, level)| LessonProgress {
+        .map(|(judged, level)| ExerciseProgress {
             level,
             toward_goal: judged.toward(Level::Fluent(goal)),
             review_due: level >= Level::Accurate
@@ -376,26 +376,26 @@ pub fn progress(
                     .is_some_and(|at| now_ms - at >= REVIEW_AFTER_DAYS * DAY_MS),
         })
         .collect();
-    Progress { goal, lessons }
+    Progress { goal, exercises }
 }
 
-/// The answers that count toward a lesson with the facts `keys`, newest first and at most
-/// [`RECENT_ANSWERS`] for each fact: those `given` in any lesson whose `facts` include all
-/// of the lesson's, the lesson itself among them. Recalling a fact among more facts is at
+/// The answers that count toward an exercise with the facts `keys`, newest first and at most
+/// [`RECENT_ANSWERS`] for each fact: those `given` in any exercise whose `facts` include all
+/// of the exercise's, the exercise itself among them. Recalling a fact among more facts is at
 /// least as hard, so it counts; recalling it among fewer, or other, facts does not.
 fn counted_answers(
     keys: &[FactKey],
     facts: &[Vec<FactKey>],
     given: &HashMap<String, HashMap<FactKey, Vec<Answer>>>,
 ) -> HashMap<FactKey, Vec<Answer>> {
-    let contexts: Vec<&HashMap<FactKey, Vec<Answer>>> = ALL_LESSONS
+    let contexts: Vec<&HashMap<FactKey, Vec<Answer>>> = ALL_EXERCISES
         .iter()
         .zip(facts)
         .filter(|(_, other)| {
             let other: HashSet<&FactKey> = other.iter().collect();
             keys.iter().all(|key| other.contains(key))
         })
-        .filter_map(|(lesson, _)| given.get(lesson.slug))
+        .filter_map(|(exercise, _)| given.get(exercise.slug))
         .collect();
     let mut counted = HashMap::new();
     for key in keys {
@@ -416,7 +416,7 @@ fn counted_answers(
 }
 
 /// A student's speed goal: the speed for their age, raised one speed at a time while
-/// they have reached it on most of the lessons they have practiced, given their levels.
+/// they have reached it on most of the exercises they have practiced, given their levels.
 fn goal(age: Option<u32>, practiced: &[Level]) -> Speed {
     let mut goal = Speed::for_age(age);
     if practiced.len() < MIN_PRACTICED_TO_ADVANCE {
@@ -435,9 +435,9 @@ fn goal(age: Option<u32>, practiced: &[Level]) -> Speed {
     goal
 }
 
-/// The different facts a lesson asks, each once.
-fn lesson_facts(lesson: &Lesson) -> Vec<FactKey> {
-    let mut keys: Vec<FactKey> = lesson
+/// The different facts an exercise asks, each once.
+fn exercise_facts(exercise: &Exercise) -> Vec<FactKey> {
+    let mut keys: Vec<FactKey> = exercise
         .kinds
         .iter()
         .flat_map(|kind| {
@@ -456,12 +456,12 @@ fn lesson_facts(lesson: &Lesson) -> Vec<FactKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::find_lesson;
+    use crate::find_exercise;
 
     const NOW: i64 = 1_000 * DAY_MS;
 
     fn answer(
-        lesson: &str,
+        exercise: &str,
         op: &str,
         x: i64,
         y: i64,
@@ -469,7 +469,7 @@ mod tests {
         mistake: bool,
     ) -> db::RecentAnswer {
         db::RecentAnswer {
-            lesson_slug: lesson.to_string(),
+            exercise_slug: exercise.to_string(),
             op: op.to_string(),
             x,
             y,
@@ -479,9 +479,9 @@ mod tests {
         }
     }
 
-    /// Five answers to every fact of a lesson, at a time per digit, with no mistakes.
+    /// Five answers to every fact of an exercise, at a time per digit, with no mistakes.
     fn practiced(slug: &str, ms_per_digit: f64) -> Vec<db::RecentAnswer> {
-        lesson_facts(find_lesson(slug).unwrap())
+        exercise_facts(find_exercise(slug).unwrap())
             .into_iter()
             .flat_map(|(op, x, y)| {
                 (0..5).map(move |_| {
@@ -496,14 +496,14 @@ mod tests {
     }
 
     fn level(progress: &Progress, slug: &str) -> Level {
-        progress.of(find_lesson(slug).unwrap()).level
+        progress.of(find_exercise(slug).unwrap()).level
     }
 
-    /// Five answers to each fact of the times `n` table, given in `lesson`.
-    fn times(lesson: &str, n: i64, ms_per_digit: f64) -> Vec<db::RecentAnswer> {
+    /// Five answers to each fact of the times `n` table, given in `exercise`.
+    fn times(exercise: &str, n: i64, ms_per_digit: f64) -> Vec<db::RecentAnswer> {
         (2..=9)
             .flat_map(|y| {
-                (0..5).map(move |_| answer(lesson, "*", n.min(y), n.max(y), ms_per_digit, false))
+                (0..5).map(move |_| answer(exercise, "*", n.min(y), n.max(y), ms_per_digit, false))
             })
             .collect()
     }
@@ -546,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn practice_in_a_lesson_does_not_count_toward_broader_or_other_lessons() {
+    fn practice_in_an_exercise_does_not_count_toward_broader_or_other_exercises() {
         let progress = progress(times("mul-times-7", 7, 900.0), &[], Some(10), NOW);
         assert_eq!(level(&progress, "mul-times-7"), Level::Fluent(Speed::Gold));
         // Random multiplication asks 7 × 8 among many more facts.
@@ -556,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn practice_in_a_broader_lesson_counts_toward_the_lessons_within_it() {
+    fn practice_in_a_broader_exercise_counts_toward_the_exercises_within_it() {
         let multiplied = progress(times("mul-random", 7, 900.0), &[], Some(10), NOW);
         assert_eq!(
             level(&multiplied, "mul-times-7"),
@@ -566,8 +566,8 @@ mod tests {
         assert_eq!(level(&multiplied, "mul-times-8"), Level::Learning);
         // A sample needs more facts than one times table, however often they are answered.
         assert_eq!(level(&multiplied, "mul-random"), Level::Learning);
-        // The mixed lesson asks every single-digit addition fact, among others.
-        let sums: Vec<_> = lesson_facts(find_lesson("add-single-no-carry").unwrap())
+        // The mixed exercise asks every single-digit addition fact, among others.
+        let sums: Vec<_> = exercise_facts(find_exercise("add-single-no-carry").unwrap())
             .into_iter()
             .flat_map(|(_, x, y)| {
                 (0..5).map(move |_| answer("random", "+", x.into(), y.into(), 900.0, false))
@@ -581,7 +581,7 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_answers_count_whichever_lesson_gave_them() {
+    fn the_newest_answers_count_whichever_exercise_gave_them() {
         let mut answers = times("mul-random", 7, 3000.0);
         for answer in &mut answers {
             answer.answered_at -= DAY_MS;
@@ -592,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lesson_reaches_a_level_once_nearly_all_its_facts_have() {
+    fn an_exercise_reaches_a_level_once_nearly_all_its_facts_have() {
         let mut answers = times("mul-times-7", 7, 900.0);
         // 7 × 9 is slow: 1 fact of 8 is too many to leave out.
         for answer in answers.iter_mut().filter(|answer| answer.y == 9) {
@@ -603,15 +603,16 @@ mod tests {
             level(&progress, "mul-times-7"),
             Level::Fluent(Speed::Bronze)
         );
-        let times_7 = progress.of(find_lesson("mul-times-7").unwrap());
+        let times_7 = progress.of(find_exercise("mul-times-7").unwrap());
         assert!(!times_7.at_goal());
         assert!((times_7.toward_goal - 7.0 / 8.0 / FACT_SHARE).abs() < 1e-9);
     }
 
     #[test]
-    fn large_lessons_are_judged_from_their_recent_answers() {
+    fn large_exercises_are_judged_from_their_recent_answers() {
         assert!(
-            lesson_facts(find_lesson("add-double-single-carry").unwrap()).len() > MAX_JUDGED_FACTS
+            exercise_facts(find_exercise("add-double-single-carry").unwrap()).len()
+                > MAX_JUDGED_FACTS
         );
         let few: Vec<_> = (10..20)
             .map(|x| answer("add-double-single-carry", "+", 5, x, 900.0, false))
@@ -630,54 +631,54 @@ mod tests {
     }
 
     #[test]
-    fn goals_rise_as_most_practiced_lessons_reach_them() {
+    fn goals_rise_as_most_practiced_exercises_reach_them() {
         let mut answers = practiced("mul-times-2", 1200.0);
         answers.extend(practiced("mul-times-3", 1200.0));
         answers.extend(practiced("mul-times-4", 1200.0));
         answers.push(answer("add-single-no-carry", "+", 2, 3, 1200.0, false));
         answers.push(answer("sub-single-no-neg", "-", 9, 3, 1200.0, false));
-        let mut lessons = slugs(&["mul-times-2", "mul-times-3", "mul-times-4"]);
+        let mut exercises = slugs(&["mul-times-2", "mul-times-3", "mul-times-4"]);
         // At Silver on all three, so an 8-year-old moves on to Gold. Times 5 to 9 share
         // some of their facts, but were never practiced, so they do not hold it back.
         assert_eq!(
-            progress(answers.clone(), &lessons, Some(8), NOW).goal,
+            progress(answers.clone(), &exercises, Some(8), NOW).goal,
             Speed::Gold
         );
-        // Another lesson only started leaves 3 of 4 at Silver: still enough.
-        lessons.push("add-single-no-carry".to_string());
+        // Another exercise only started leaves 3 of 4 at Silver: still enough.
+        exercises.push("add-single-no-carry".to_string());
         assert_eq!(
-            progress(answers.clone(), &lessons, Some(8), NOW).goal,
+            progress(answers.clone(), &exercises, Some(8), NOW).goal,
             Speed::Gold
         );
-        // Two lessons only started leave 3 of 5: not enough.
-        lessons.push("sub-single-no-neg".to_string());
+        // Two exercises only started leave 3 of 5: not enough.
+        exercises.push("sub-single-no-neg".to_string());
         assert_eq!(
-            progress(answers, &lessons, Some(8), NOW).goal,
+            progress(answers, &exercises, Some(8), NOW).goal,
             Speed::Silver
         );
     }
 
     #[test]
-    fn goals_do_not_rise_with_too_few_lessons_practiced() {
+    fn goals_do_not_rise_with_too_few_exercises_practiced() {
         let answers = practiced("mul-times-2", 500.0);
-        let lessons = slugs(&["mul-times-2"]);
+        let exercises = slugs(&["mul-times-2"]);
         assert_eq!(
-            progress(answers, &lessons, Some(6), NOW).goal,
+            progress(answers, &exercises, Some(6), NOW).goal,
             Speed::Bronze
         );
     }
 
     #[test]
-    fn lessons_not_practiced_for_weeks_are_due_for_review() {
+    fn exercises_not_practiced_for_weeks_are_due_for_review() {
         let answers = times("mul-times-7", 7, 900.0);
-        let lesson = find_lesson("mul-times-7").unwrap();
+        let exercise = find_exercise("mul-times-7").unwrap();
         assert!(
             !progress(answers.clone(), &[], Some(10), NOW)
-                .of(lesson)
+                .of(exercise)
                 .review_due
         );
         let later = NOW + REVIEW_AFTER_DAYS * DAY_MS;
-        let times_7 = progress(answers, &[], Some(10), later).of(lesson);
+        let times_7 = progress(answers, &[], Some(10), later).of(exercise);
         assert!(times_7.review_due);
         // Review keeps the level reached.
         assert_eq!(times_7.level, Level::Fluent(Speed::Gold));

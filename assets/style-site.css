@@ -7,14 +7,14 @@
     --text-muted: hsl(215 20% 65%);
     --accent: hsl(212 95% 65%);
     --error: hsl(0 85% 66%);
-    /* Levels a lesson can reach, from learning to the fastest speed. */
+    /* Levels an exercise can reach, from learning to the fastest speed. */
     --learning: hsl(38 92% 60%);
     --accurate: hsl(200 70% 58%);
     --bronze: hsl(26 60% 52%);
     --silver: hsl(215 15% 76%);
     --gold: hsl(46 95% 56%);
     --platinum: hsl(180 55% 82%);
-    /* A lesson at the student's speed goal. */
+    /* An exercise at the student's speed goal. */
     --done: hsl(145 60% 50%);
 }
 /* Set here as well as on the body, since the body's container query below stops its
@@ -109,7 +109,7 @@ main {
 .weak-facts h2,
 .period-heading { font-size: 1.25rem; font-weight: 600; }
 .period-heading { margin-top: 2rem; }
-/* Charts of practice on each day, stacked, each as wide as the lesson buttons. */
+/* Charts of practice on each day, stacked, each as wide as the exercise buttons. */
 .charts {
     display: grid;
     gap: 1.25rem;
@@ -139,11 +139,11 @@ main {
 /* Days without practice in the practice frequency table. */
 .practice-days .day-off th,
 .practice-days .day-off td { color: var(--text-muted); }
-/* The lessons for a student's weakest facts, on the lessons page: each button names the
-   lesson, with the weak facts it practices below. */
+/* The exercises for a student's weakest facts, on the exercises page: each button names the
+   exercise, with the weak facts it practices below. */
 .practice-next .button,
 .work-on .button { display: flex; flex-direction: column; gap: 0.2rem; }
-.lesson-facts { color: var(--text-muted); font-size: 0.85rem; }
+.exercise-facts { color: var(--text-muted); font-size: 0.85rem; }
 .fact-lists {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
@@ -223,29 +223,29 @@ main {
     margin-inline: min(0px, calc((100% - 100cqw) / 2 + 1rem));
     overflow-x: auto;
 }
-.lesson-stats {
+.exercise-stats {
     border-collapse: collapse;
     font-variant-numeric: tabular-nums;
 }
-.lesson-stats th,
-.lesson-stats td {
+.exercise-stats th,
+.exercise-stats td {
     padding: 0.45rem 0.5rem;
     text-align: right;
     white-space: nowrap;
     border-bottom: 1px solid var(--border);
 }
-/* Lesson names and headings wrap, rather than the table growing wider than the screen. */
-.lesson-stats th:first-child { text-align: left; font-weight: 400; white-space: normal; }
-.lesson-stats thead th { white-space: normal; }
-.lesson-stats thead th { color: var(--text-muted); font-size: 0.85rem; font-weight: 500; }
+/* Exercise names and headings wrap, rather than the table growing wider than the screen. */
+.exercise-stats th:first-child { text-align: left; font-weight: 400; white-space: normal; }
+.exercise-stats thead th { white-space: normal; }
+.exercise-stats thead th { color: var(--text-muted); font-size: 0.85rem; font-weight: 500; }
 @media (max-width: 30rem) {
     .stat-tiles { grid-template-columns: repeat(2, 1fr); }
-    .lesson-stats { font-size: 0.85rem; }
-    .lesson-stats thead th { font-size: 0.75rem; }
-    .lesson-stats th,
-    .lesson-stats td { padding-inline: 0.2rem; }
+    .exercise-stats { font-size: 0.85rem; }
+    .exercise-stats thead th { font-size: 0.75rem; }
+    .exercise-stats th,
+    .exercise-stats td { padding-inline: 0.2rem; }
 }
-.lessons h2 { text-align: center; }
+.exercises h2 { text-align: center; }
 /* A centered grid of small buttons, four to a row, the same width as .choices.
    A short last row is centered. */
 .tiles {
@@ -294,7 +294,7 @@ button:hover,
     clip-path: inset(50%);
     white-space: nowrap;
 }
-/* The student's speed goal on the lessons page, with a key to the marks on the lessons. */
+/* The student's speed goal on the exercises page, with a key to the marks on the exercises. */
 .goal { margin-bottom: 1.5rem; text-align: center; }
 .goal p { margin: 0.25rem 0; }
 .goal .note { font-size: 0.9rem; }
@@ -316,9 +316,9 @@ button:hover,
     font-size: 0.85rem;
     text-align: center;
 }
-/* A lesson's level, as a colored dot, then a bar of how close it is to the speed goal. */
-.lesson-status { display: flex; align-items: center; gap: 0.35rem; margin-top: 0.4rem; }
-.tiles .lesson-status { padding-inline: 0.5rem; }
+/* An exercise's level, as a colored dot, then a bar of how close it is to the speed goal. */
+.exercise-status { display: flex; align-items: center; gap: 0.35rem; margin-top: 0.4rem; }
+.tiles .exercise-status { padding-inline: 0.5rem; }
 .level-badge {
     flex: none;
     box-sizing: border-box;
@@ -348,7 +348,7 @@ button:hover,
 .status-mark { flex: none; font-size: 0.8rem; line-height: 1; }
 .status-mark.done { color: var(--done); }
 .status-mark.review { color: var(--learning); }
-.lesson.at-goal { border-color: var(--done); }
-.lesson.at-goal .status-fill { background: var(--done); }
-/* A lesson due for review keeps its level, faded until it is practiced again. */
-.lesson.review-due .level-badge { opacity: 0.45; }
+.exercise.at-goal { border-color: var(--done); }
+.exercise.at-goal .status-fill { background: var(--done); }
+/* An exercise due for review keeps its level, faded until it is practiced again. */
+.exercise.review-due .level-badge { opacity: 0.45; }

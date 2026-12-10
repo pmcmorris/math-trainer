@@ -58,7 +58,7 @@ To see statistics without practicing by hand, fill the fresh database with a mon
 scripts/db-simulate.sh
 ```
 
-To record a single simulated lesson instead, see `cargo run --bin math-trainer -- simulate-lesson --help`.
+To record a single simulated exercise instead, see `cargo run --bin math-trainer -- simulate-exercise --help`.
 
 ## Quick Links
 

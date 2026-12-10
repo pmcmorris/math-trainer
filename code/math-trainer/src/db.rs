@@ -161,39 +161,39 @@ pub async fn student_age(db: &SqlitePool, id: &str) -> sqlx::Result<Option<u32>>
     Ok(months.and_then(|months| u32::try_from(months / 12).ok()))
 }
 
-/// Starts a practice session for a student on a lesson at time `at`, returning its id.
+/// Starts a practice session for a student on an exercise at time `at`, returning its id.
 pub async fn start_session(
     db: &SqlitePool,
     student_id: &str,
-    lesson_slug: &str,
+    exercise_slug: &str,
     at: i64,
 ) -> sqlx::Result<i64> {
     sqlx::query_scalar(
-        "INSERT INTO practice_sessions (student_id, lesson_slug, started_at, ended_at) \
+        "INSERT INTO practice_sessions (student_id, exercise_slug, started_at, ended_at) \
          VALUES (?, ?, ?, ?) RETURNING id",
     )
     .bind(student_id)
-    .bind(lesson_slug)
+    .bind(exercise_slug)
     .bind(at)
     .bind(at)
     .fetch_one(db)
     .await
 }
 
-/// Whether a practice session exists and is the given student's, on the given lesson.
+/// Whether a practice session exists and is the given student's, on the given exercise.
 pub async fn owns_session(
     db: &SqlitePool,
     session_id: i64,
     student_id: &str,
-    lesson_slug: &str,
+    exercise_slug: &str,
 ) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM practice_sessions \
-         WHERE id = ? AND student_id = ? AND lesson_slug = ?)",
+         WHERE id = ? AND student_id = ? AND exercise_slug = ?)",
     )
     .bind(session_id)
     .bind(student_id)
-    .bind(lesson_slug)
+    .bind(exercise_slug)
     .fetch_one(db)
     .await
 }
@@ -328,8 +328,8 @@ pub struct Stats {
     pub sessions: i64,
     /// Distinct days, in the server's time zone, with at least one such session.
     pub days: i64,
-    /// Totals for each lesson practiced, by lesson slug.
-    pub lessons: Vec<(String, AnswerTotals)>,
+    /// Totals for each exercise practiced, by exercise slug.
+    pub exercises: Vec<(String, AnswerTotals)>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -340,8 +340,8 @@ struct SessionTotals {
 }
 
 #[derive(sqlx::FromRow)]
-struct LessonTotals {
-    lesson_slug: String,
+struct ExerciseTotals {
+    exercise_slug: String,
     #[sqlx(flatten)]
     totals: AnswerTotals,
 }
@@ -397,13 +397,13 @@ pub async fn student_stats(db: &SqlitePool, student_id: &str, since: i64) -> sql
     .bind(since)
     .fetch_one(db)
     .await?;
-    let lessons: Vec<LessonTotals> = sqlx::query_as(concat!(
-        "SELECT s.lesson_slug, ",
+    let exercises: Vec<ExerciseTotals> = sqlx::query_as(concat!(
+        "SELECT s.exercise_slug, ",
         answer_totals!(),
         " FROM answers a \
          JOIN practice_sessions s ON s.id = a.session_id \
          WHERE s.student_id = ? AND s.started_at >= ? \
-         GROUP BY s.lesson_slug"
+         GROUP BY s.exercise_slug"
     ))
     .bind(student_id)
     .bind(since)
@@ -414,9 +414,9 @@ pub async fn student_stats(db: &SqlitePool, student_id: &str, since: i64) -> sql
         practice_ms: sessions.practice_ms,
         sessions: sessions.sessions,
         days: sessions.days,
-        lessons: lessons
+        exercises: exercises
             .into_iter()
-            .map(|lesson| (lesson.lesson_slug, lesson.totals))
+            .map(|exercise| (exercise.exercise_slug, exercise.totals))
             .collect(),
     })
 }
@@ -580,10 +580,10 @@ pub async fn fact_totals(
     .await
 }
 
-/// The slugs of the lessons a student has answered questions in, over all time.
-pub async fn practiced_lessons(db: &SqlitePool, student_id: &str) -> sqlx::Result<Vec<String>> {
+/// The slugs of the exercises a student has answered questions in, over all time.
+pub async fn practiced_exercises(db: &SqlitePool, student_id: &str) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar(
-        "SELECT DISTINCT s.lesson_slug FROM practice_sessions s \
+        "SELECT DISTINCT s.exercise_slug FROM practice_sessions s \
          WHERE s.student_id = ? AND EXISTS (SELECT 1 FROM answers a WHERE a.session_id = s.id) \
          ORDER BY 1",
     )
@@ -592,12 +592,12 @@ pub async fn practiced_lessons(db: &SqlitePool, student_id: &str) -> sqlx::Resul
     .await
 }
 
-/// One of a student's most recent answers to a fact in a lesson, for judging how well
+/// One of a student's most recent answers to a fact in an exercise, for judging how well
 /// they know it.
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
 pub struct RecentAnswer {
-    /// The lesson the answer was given in.
-    pub lesson_slug: String,
+    /// The exercise the answer was given in.
+    pub exercise_slug: String,
     /// The op's ASCII value: `+`, `-`, `*` or `/`.
     pub op: String,
     /// The smaller number first for addition and multiplication, as in [`FactTotals`].
@@ -612,8 +612,8 @@ pub struct RecentAnswer {
     pub answered_at: i64,
 }
 
-/// A student's `count` most recent answers to each fact they answered in each lesson,
-/// over all time, newest first within each fact and lesson.
+/// A student's `count` most recent answers to each fact they answered in each exercise,
+/// over all time, newest first within each fact and exercise.
 pub async fn recent_answers(
     db: &SqlitePool,
     student_id: &str,
@@ -621,7 +621,7 @@ pub async fn recent_answers(
 ) -> sqlx::Result<Vec<RecentAnswer>> {
     sqlx::query_as(
         "WITH facts AS ( \
-             SELECT a.id, s.lesson_slug, a.op, \
+             SELECT a.id, s.exercise_slug, a.op, \
                  CASE WHEN a.op IN ('+', '*') THEN MIN(a.x, a.y) ELSE a.x END AS x, \
                  CASE WHEN a.op IN ('+', '*') THEN MAX(a.x, a.y) ELSE a.y END AS y, \
                  CASE WHEN a.failed = 1 THEN ?3 \
@@ -631,14 +631,14 @@ pub async fn recent_answers(
              FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
              WHERE s.student_id = ?1 \
          ) \
-         SELECT lesson_slug, op, x, y, ms_per_digit, mistake, answered_at FROM ( \
+         SELECT exercise_slug, op, x, y, ms_per_digit, mistake, answered_at FROM ( \
              SELECT *, ROW_NUMBER() OVER ( \
-                 PARTITION BY lesson_slug, op, x, y ORDER BY answered_at DESC, id DESC \
+                 PARTITION BY exercise_slug, op, x, y ORDER BY answered_at DESC, id DESC \
              ) AS recent \
              FROM facts \
          ) \
          WHERE recent <= ?2 \
-         ORDER BY lesson_slug, op, x, y, recent",
+         ORDER BY exercise_slug, op, x, y, recent",
     )
     .bind(student_id)
     .bind(count)
@@ -849,7 +849,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sessions_belong_to_their_student_and_lesson() {
+    async fn sessions_belong_to_their_student_and_exercise() {
         let db = open_in_memory().await.unwrap();
         add_student(&db, "erin", "Erin").await.unwrap();
         add_student(&db, "orion", "Orion").await.unwrap();
@@ -957,10 +957,10 @@ mod tests {
         assert_eq!(days_since_practice(&db, "loxley").await.unwrap(), None);
         // Each question's practice time counts once, even when its answer is resent.
         assert_eq!(stats.practice_ms, 6000);
-        let mut lessons = stats.lessons;
-        lessons.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut exercises = stats.exercises;
+        exercises.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
-            lessons,
+            exercises,
             [
                 (
                     "mul-times-7".to_string(),
@@ -992,13 +992,13 @@ mod tests {
         let week = start_of_day(&db, 6).await.unwrap();
         assert!(today <= now_ms() && now_ms() - today < DAY);
         assert!(today - week >= 6 * DAY - HOUR && today - week <= 6 * DAY + HOUR);
-        // One lesson today, one 3 days ago, and one 10 days ago.
-        for (lesson, at) in [
+        // One exercise today, one 3 days ago, and one 10 days ago.
+        for (exercise, at) in [
             ("mul-times-7", now_ms()),
             ("mul-times-8", now_ms() - 3 * DAY),
             ("mul-times-9", now_ms() - 10 * DAY),
         ] {
-            let session = start_session(&db, "erin", lesson, at).await.unwrap();
+            let session = start_session(&db, "erin", exercise, at).await.unwrap();
             record_answer(&db, &answered(asked(session, 1, 7, 8), 1000.0, false), at)
                 .await
                 .unwrap();

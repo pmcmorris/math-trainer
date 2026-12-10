@@ -28,7 +28,7 @@ use sqlx::SqlitePool;
 
 use db::Student;
 pub use db::{add_student, open as open_database, set_birth_month};
-pub use simulate::{HardFact, Practice, Simulated, simulate_lesson};
+pub use simulate::{HardFact, Practice, Simulated, simulate_exercise};
 
 /// Name of the cookie that identifies the current student.
 const STUDENT_COOKIE: &str = "student-id";
@@ -56,9 +56,9 @@ pub fn router(db: SqlitePool) -> Router {
         .route("/", get(welcome).post(select_student))
         .route("/profile", get(profile))
         .route("/sign-out", post(sign_out))
-        .route("/lessons", get(lessons))
-        .route("/lessons/{slug}", get(lesson))
-        .route("/lessons/{slug}/key", post(lesson_key))
+        .route("/exercises", get(exercises))
+        .route("/exercises/{slug}", get(exercise))
+        .route("/exercises/{slug}/key", post(exercise_key))
         .route("/assets/datastar.js", get(datastar_js))
         .route("/assets/style-question.css", get(style_question_css))
         .route("/assets/style-site.css", get(style_site_css))
@@ -73,7 +73,7 @@ async fn datastar_js() -> impl IntoResponse {
     )
 }
 
-/// Styles for the question on lesson pages.
+/// Styles for the question on exercise pages.
 async fn style_question_css() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "text/css")],
@@ -117,7 +117,7 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
                 h1 { "Welcome to Math Trainer" }
                 @if let Some(student) = &student {
                     p { "Welcome back, " (student.name) "!" }
-                    p { a href="lessons" { "Go to lessons" } }
+                    p { a href="exercises" { "Go to exercises" } }
                     @match &stats {
                         Some(stats) => (stats_view(stats)),
                         None => p."note" { "Practice as a guest isn't recorded." },
@@ -180,9 +180,9 @@ impl Period {
     }
 }
 
-/// Days of practice, today included, that the lessons recommended on the lessons page
+/// Days of practice, today included, that the exercises recommended on the exercises page
 /// are chosen from: recent enough to reflect what the student needs now, long enough to
-/// cover several lessons.
+/// cover several exercises.
 const ADVICE_DAYS: u32 = 14;
 
 /// What a registered student should practice next, from the facts they answered in the
@@ -195,7 +195,7 @@ async fn student_advice(db: &SqlitePool, student_id: &str) -> sqlx::Result<advic
 }
 
 /// The facts a student most needs to practice: their slowest facts and the facts they get
-/// wrong most often. The lessons for them are recommended on the lessons page.
+/// wrong most often. The exercises for them are recommended on the exercises page.
 fn weak_facts_view(advice: &advice::Advice) -> Markup {
     html! {
         section."weak-facts" {
@@ -263,7 +263,7 @@ fn stats_view(periods: &Periods) -> Markup {
             "today",
             "Today",
             today,
-            ("Lessons", today.stats.sessions),
+            ("Exercises", today.stats.sessions),
             not_today.as_str(),
         ),
         (
@@ -306,36 +306,36 @@ fn stats_view(periods: &Periods) -> Markup {
 
 /// One period of a student's practice statistics: totals in tiles, with `count` as the
 /// last tile, then tables: for periods longer than a day, a row for each day, then the
-/// facts to practice and a row for each lesson practiced. Periods longer than a day also
+/// facts to practice and a row for each exercise practiced. Periods longer than a day also
 /// have charts of each day, with buttons to show either the charts or the tables. A
 /// period without practice shows `empty` instead.
 fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
     let stats = &period.stats;
     let totals = &stats.totals;
-    // Lessons in the order they are listed, then any no longer offered.
-    let mut lessons: Vec<(&str, &db::AnswerTotals)> = stats
-        .lessons
+    // Exercises in the order they are listed, then any no longer offered.
+    let mut exercises: Vec<(&str, &db::AnswerTotals)> = stats
+        .exercises
         .iter()
         .map(|(slug, totals)| {
             (
-                find_lesson(slug).map_or(slug.as_str(), |lesson| lesson.name),
+                find_exercise(slug).map_or(slug.as_str(), |exercise| exercise.name),
                 totals,
             )
         })
         .collect();
-    lessons.sort_by_key(|(name, _)| {
-        ALL_LESSONS
+    exercises.sort_by_key(|(name, _)| {
+        ALL_EXERCISES
             .iter()
-            .position(|lesson| lesson.name == *name)
+            .position(|exercise| exercise.name == *name)
             .unwrap_or(usize::MAX)
     });
     // The tables: practice on each day, for periods longer than a day, then the facts to
-    // practice and the lessons practiced.
+    // practice and the exercises practiced.
     let tables = html! {
         @if let Some(days) = &period.days {
             h2."period-heading" { "Practice Frequency" }
             div."wide" {
-                table."lesson-stats"."practice-days" {
+                table."exercise-stats"."practice-days" {
                     thead {
                         tr {
                             th scope="col" { "Date" }
@@ -367,12 +367,12 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
             }
         }
         (weak_facts_view(&period.advice))
-        h2."period-heading" { "Lessons Logged" }
+        h2."period-heading" { "Exercises Logged" }
         div."wide" {
-            table."lesson-stats" {
+            table."exercise-stats" {
                 thead {
                     tr {
-                        th scope="col" { "Lesson" }
+                        th scope="col" { "Exercise" }
                         th scope="col" { "Questions" }
                         th scope="col" { "Accuracy" }
                         th scope="col" { "Average time" }
@@ -380,7 +380,7 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
                     }
                 }
                 tbody {
-                    @for (name, totals) in lessons {
+                    @for (name, totals) in exercises {
                         tr {
                             th scope="row" { (name) }
                             td { (totals.questions) }
@@ -632,8 +632,8 @@ async fn profile(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
     .into_response())
 }
 
-/// Lessons landing page, listing the lessons to choose from.
-async fn lessons(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Response, AppError> {
+/// Exercises landing page, listing the exercises to choose from.
+async fn exercises(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Response, AppError> {
     let Some(student) = current_student(&db, &jar).await? else {
         return Ok(Redirect::to("./").into_response());
     };
@@ -649,24 +649,24 @@ async fn lessons(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
     Ok(page(
         Layout {
             root: "./",
-            title: "Lessons",
-            crumbs: vec![HOME, LESSONS],
+            title: "Exercises",
+            crumbs: vec![HOME, EXERCISES],
             student: Some(student),
             ..Layout::default()
         },
         html! {
-            div."lessons" {
-                @if let Some(advice) = advice.as_ref().filter(|advice| !advice.lessons.is_empty()) {
-                    // The lessons for the student's weakest facts, each with those facts.
+            div."exercises" {
+                @if let Some(advice) = advice.as_ref().filter(|advice| !advice.exercises.is_empty()) {
+                    // The exercises for the student's weakest facts, each with those facts.
                     section."practice-next" {
                         h2 { "Practice Next" }
                         ul."choices" {
-                            @for (lesson, facts) in &advice.lessons {
+                            @for (exercise, facts) in &advice.exercises {
                                 li {
-                                    // Relative to the lessons page, which has no trailing slash.
-                                    a."button" href={ "lessons/" (lesson.slug) } {
-                                        span."lesson-name" { (lesson.name) }
-                                        span."lesson-facts" { (facts.join(", ")) }
+                                    // Relative to the exercises page, which has no trailing slash.
+                                    a."button" href={ "exercises/" (exercise.slug) } {
+                                        span."exercise-name" { (exercise.name) }
+                                        span."exercise-facts" { (facts.join(", ")) }
                                     }
                                 }
                             }
@@ -677,27 +677,27 @@ async fn lessons(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
                     (goal_view(progress.goal))
                 }
                 @for section in Section::ALL {
-                    @let lessons: Vec<&Lesson> = ALL_LESSONS
+                    @let exercises: Vec<&Exercise> = ALL_EXERCISES
                         .iter()
-                        .filter(|lesson| lesson.section == section)
+                        .filter(|exercise| exercise.section == section)
                         .collect();
                     @let at_goal = progress.as_ref().map(|progress| {
-                        lessons.iter().filter(|lesson| progress.of(lesson).at_goal()).count()
+                        exercises.iter().filter(|exercise| progress.of(exercise).at_goal()).count()
                     });
-                    @let total = lessons.len();
-                    @let (tiles, wide): (Vec<&Lesson>, Vec<&Lesson>) =
-                        lessons.into_iter().partition(|lesson| lesson.tile);
+                    @let total = exercises.len();
+                    @let (tiles, wide): (Vec<&Exercise>, Vec<&Exercise>) =
+                        exercises.into_iter().partition(|exercise| exercise.tile);
                     section {
                         h2 { (section.name()) }
                         @if let Some(at_goal) = at_goal {
                             p."section-progress" { (at_goal) " of " (total) " at your goal" }
                         }
                         // Tiles come first, in a grid, then the full-width buttons.
-                        @for (class, lessons) in [("tiles", tiles), ("choices", wide)] {
-                            @if !lessons.is_empty() {
+                        @for (class, exercises) in [("tiles", tiles), ("choices", wide)] {
+                            @if !exercises.is_empty() {
                                 ul class=(class) {
-                                    @for lesson in lessons {
-                                        li { (lesson_button(lesson, progress.as_ref())) }
+                                    @for exercise in exercises {
+                                        li { (exercise_button(exercise, progress.as_ref())) }
                                     }
                                 }
                             }
@@ -710,18 +710,18 @@ async fn lessons(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
     .into_response())
 }
 
-/// How well a registered student knows each lesson, from all their practice.
+/// How well a registered student knows each exercise, from all their practice.
 async fn student_progress(db: &SqlitePool, student_id: &str) -> sqlx::Result<mastery::Progress> {
     Ok(mastery::progress(
         db::recent_answers(db, student_id, mastery::RECENT_ANSWERS).await?,
-        &db::practiced_lessons(db, student_id).await?,
+        &db::practiced_exercises(db, student_id).await?,
         db::student_age(db, student_id).await?,
         db::now_ms(),
     ))
 }
 
-/// The student's speed goal, at the top of the lessons page, with a key to the marks on
-/// the lesson buttons.
+/// The student's speed goal, at the top of the exercises page, with a key to the marks on
+/// the exercise buttons.
 fn goal_view(goal: mastery::Speed) -> Markup {
     let level = mastery::Level::Fluent(goal);
     html! {
@@ -731,7 +731,7 @@ fn goal_view(goal: mastery::Speed) -> Markup {
                 span."goal-badge" { span class={ "level-badge " (level.class()) } {} strong { (goal.name()) } }
             }
             p."note" {
-                "Fill a lesson's bar by answering its facts correctly in "
+                "Fill an exercise's bar by answering its facts correctly in "
                 (format!("{:.2}", goal.ms_per_digit() / 1000.0).trim_end_matches('0'))
                 " seconds or less for each digit."
             }
@@ -748,38 +748,38 @@ fn goal_view(goal: mastery::Speed) -> Markup {
     }
 }
 
-/// A lesson's button on the lessons page. For a registered student it also shows the
+/// An exercise's button on the exercises page. For a registered student it also shows the
 /// level they have reached on it, a bar of how close it is to their speed goal, and
 /// whether it is at their goal or due for review.
-fn lesson_button(lesson: &Lesson, progress: Option<&mastery::Progress>) -> Markup {
+fn exercise_button(exercise: &Exercise, progress: Option<&mastery::Progress>) -> Markup {
     let Some(progress) = progress else {
-        // Relative to the lessons page, which has no trailing slash.
-        return html! { a."button" href={ "lessons/" (lesson.slug) } { (lesson.label) } };
+        // Relative to the exercises page, which has no trailing slash.
+        return html! { a."button" href={ "exercises/" (exercise.slug) } { (exercise.label) } };
     };
-    let lesson_progress = progress.of(lesson);
+    let exercise_progress = progress.of(exercise);
     let goal = progress.goal.name();
-    let percent = (lesson_progress.toward_goal * 100.0).floor();
-    let mut status = format!("{}.", lesson_progress.level.name());
-    if lesson_progress.at_goal() {
+    let percent = (exercise_progress.toward_goal * 100.0).floor();
+    let mut status = format!("{}.", exercise_progress.level.name());
+    if exercise_progress.at_goal() {
         status.push_str(&format!(" At your {goal} goal."));
-    } else if lesson_progress.level > mastery::Level::NotStarted {
+    } else if exercise_progress.level > mastery::Level::NotStarted {
         status.push_str(&format!(" {percent}% of the way to {goal}."));
     }
-    if lesson_progress.review_due {
+    if exercise_progress.review_due {
         status.push_str(" Time to review.");
     }
     html! {
-        a.button.lesson."at-goal"[lesson_progress.at_goal()]."review-due"[lesson_progress.review_due]
-            href={ "lessons/" (lesson.slug) }
+        a.button.exercise."at-goal"[exercise_progress.at_goal()]."review-due"[exercise_progress.review_due]
+            href={ "exercises/" (exercise.slug) }
             title=(status)
         {
-            span."lesson-label" { (lesson.label) }
-            span."lesson-status" aria-hidden="true" {
-                span class={ "level-badge " (lesson_progress.level.class()) } {}
+            span."exercise-label" { (exercise.label) }
+            span."exercise-status" aria-hidden="true" {
+                span class={ "level-badge " (exercise_progress.level.class()) } {}
                 span."status-bar" { span."status-fill" style={ "width: " (percent) "%" } {} }
-                @if lesson_progress.at_goal() {
+                @if exercise_progress.at_goal() {
                     span."status-mark done" { "✓" }
-                } @else if lesson_progress.review_due {
+                } @else if exercise_progress.review_due {
                     span."status-mark review" { "↻" }
                 }
             }
@@ -804,9 +804,9 @@ fn max_errors(digits: usize) -> u32 {
     (digits as u32 * 3 / 2) + 1
 }
 
-/// The questions a lesson asks: once this many are answered or failed, the lesson is
+/// The questions an exercise asks: once this many are answered or failed, the exercise is
 /// complete.
-const LESSON_QUESTIONS: u32 = 20;
+const EXERCISE_QUESTIONS: u32 = 20;
 
 /// The most practice time a question credits for each digit of its answer, so time
 /// spent idle on a question does not count as practice.
@@ -814,7 +814,7 @@ const MAX_PRACTICE_PER_DIGIT_MS: f64 = 5000.0;
 
 /// Practice time credited for a question answered in `elapsed_ms` milliseconds:
 /// the time taken, up to the limit for an answer with `digits` digits, plus the time
-/// the answer is shown before the next question, so a lesson lasts about as long as
+/// the answer is shown before the next question, so an exercise lasts about as long as
 /// its practice time on the clock.
 fn practice_for(elapsed_ms: f64, digits: usize) -> f64 {
     elapsed_ms.min(MAX_PRACTICE_PER_DIGIT_MS * digits as f64) + SHOW_ANSWER_FOR.as_millis() as f64
@@ -966,7 +966,7 @@ const SUB_DOUBLE_SINGLE_BORROW: Kind = Kind {
 };
 
 /// The times table of `n`: `n` on top times a digit from 2 to 9, or a digit from 2 to 9
-/// times `n` below, so a lesson with both asks either way round with equal chance.
+/// times `n` below, so an exercise with both asks either way round with equal chance.
 /// Times 0 and times 1 are left out as too easy to practice on their own.
 const fn times_table(n: u8) -> [Kind; 2] {
     [
@@ -1058,7 +1058,7 @@ impl Kind {
 /// 6 + 1).
 const DISCARD_SAME_ANSWER: f64 = 0.8;
 
-/// A heading the lessons page groups lessons under.
+/// A heading the exercises page groups exercises under.
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
     Addition,
@@ -1089,26 +1089,26 @@ impl Section {
     }
 }
 
-/// A lesson: a series of questions of the kinds it allows.
-struct Lesson {
-    /// The lesson's URL segment, under `lessons/`.
+/// An exercise: a series of questions of the kinds it allows.
+struct Exercise {
+    /// The exercise's URL segment, under `exercises/`.
     slug: &'static str,
-    /// The full name, used for the lesson page's title and breadcrumb.
+    /// The full name, used for the exercise page's title and breadcrumb.
     name: &'static str,
-    /// The section the lesson is listed under on the lessons page.
+    /// The section the exercise is listed under on the exercises page.
     section: Section,
-    /// The lesson's button on the lessons page, which leaves out the section.
+    /// The exercise's button on the exercises page, which leaves out the section.
     label: &'static str,
     /// Whether the button is a small tile in a grid, for a short label in a long run of
-    /// similar lessons, rather than a full-width button.
+    /// similar exercises, rather than a full-width button.
     tile: bool,
-    /// The kinds of question the lesson asks; each question picks one with equal chance.
+    /// The kinds of question the exercise asks; each question picks one with equal chance.
     kinds: &'static [Kind],
 }
 
-/// The lessons, in the order they are listed.
-const ALL_LESSONS: &[Lesson] = &[
-    Lesson {
+/// The exercises, in the order they are listed.
+const ALL_EXERCISES: &[Exercise] = &[
+    Exercise {
         slug: "add-single-no-carry",
         name: "Addition: single digits, no carrying",
         section: Section::Addition,
@@ -1116,7 +1116,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: false,
         kinds: &[ADD_SINGLE_NO_CARRY],
     },
-    Lesson {
+    Exercise {
         slug: "add-double-single-carry",
         name: "Addition: two digits plus one digit, with carrying",
         section: Section::Addition,
@@ -1124,7 +1124,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: false,
         kinds: &[ADD_DOUBLE_SINGLE_CARRY],
     },
-    Lesson {
+    Exercise {
         slug: "sub-single-no-neg",
         name: "Subtraction: single digits, no negatives",
         section: Section::Subtraction,
@@ -1132,7 +1132,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: false,
         kinds: &[SUB_SINGLE_NO_NEG],
     },
-    Lesson {
+    Exercise {
         slug: "sub-double-single-borrow",
         name: "Subtraction: two digits minus one digit, with borrowing",
         section: Section::Subtraction,
@@ -1140,7 +1140,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: false,
         kinds: &[SUB_DOUBLE_SINGLE_BORROW],
     },
-    Lesson {
+    Exercise {
         slug: "mul-times-2",
         name: "Multiplication: times 2",
         section: Section::Multiplication,
@@ -1148,7 +1148,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &times_table(2),
     },
-    Lesson {
+    Exercise {
         slug: "mul-times-3",
         name: "Multiplication: times 3",
         section: Section::Multiplication,
@@ -1156,7 +1156,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &times_table(3),
     },
-    Lesson {
+    Exercise {
         slug: "mul-times-4",
         name: "Multiplication: times 4",
         section: Section::Multiplication,
@@ -1164,7 +1164,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &times_table(4),
     },
-    Lesson {
+    Exercise {
         slug: "mul-times-5",
         name: "Multiplication: times 5",
         section: Section::Multiplication,
@@ -1172,7 +1172,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &times_table(5),
     },
-    Lesson {
+    Exercise {
         slug: "mul-times-6",
         name: "Multiplication: times 6",
         section: Section::Multiplication,
@@ -1180,7 +1180,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &times_table(6),
     },
-    Lesson {
+    Exercise {
         slug: "mul-times-7",
         name: "Multiplication: times 7",
         section: Section::Multiplication,
@@ -1188,7 +1188,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &times_table(7),
     },
-    Lesson {
+    Exercise {
         slug: "mul-times-8",
         name: "Multiplication: times 8",
         section: Section::Multiplication,
@@ -1196,7 +1196,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &times_table(8),
     },
-    Lesson {
+    Exercise {
         slug: "mul-times-9",
         name: "Multiplication: times 9",
         section: Section::Multiplication,
@@ -1204,7 +1204,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &times_table(9),
     },
-    Lesson {
+    Exercise {
         slug: "mul-times-10",
         name: "Multiplication: times 10",
         section: Section::Multiplication,
@@ -1212,7 +1212,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &times_table(10),
     },
-    Lesson {
+    Exercise {
         slug: "mul-times-11",
         name: "Multiplication: times 11",
         section: Section::Multiplication,
@@ -1220,7 +1220,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &times_table(11),
     },
-    Lesson {
+    Exercise {
         slug: "mul-times-12",
         name: "Multiplication: times 12",
         section: Section::Multiplication,
@@ -1228,7 +1228,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &times_table(12),
     },
-    Lesson {
+    Exercise {
         slug: "mul-random",
         name: "Multiplication: random",
         section: Section::Multiplication,
@@ -1236,7 +1236,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: false,
         kinds: &MUL_TABLES_RANDOM,
     },
-    Lesson {
+    Exercise {
         slug: "div-by-2",
         name: "Division: divide by 2",
         section: Section::Division,
@@ -1244,7 +1244,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &[divide_by(2)],
     },
-    Lesson {
+    Exercise {
         slug: "div-by-3",
         name: "Division: divide by 3",
         section: Section::Division,
@@ -1252,7 +1252,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &[divide_by(3)],
     },
-    Lesson {
+    Exercise {
         slug: "div-by-4",
         name: "Division: divide by 4",
         section: Section::Division,
@@ -1260,7 +1260,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &[divide_by(4)],
     },
-    Lesson {
+    Exercise {
         slug: "div-by-5",
         name: "Division: divide by 5",
         section: Section::Division,
@@ -1268,7 +1268,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &[divide_by(5)],
     },
-    Lesson {
+    Exercise {
         slug: "div-by-6",
         name: "Division: divide by 6",
         section: Section::Division,
@@ -1276,7 +1276,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &[divide_by(6)],
     },
-    Lesson {
+    Exercise {
         slug: "div-by-7",
         name: "Division: divide by 7",
         section: Section::Division,
@@ -1284,7 +1284,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &[divide_by(7)],
     },
-    Lesson {
+    Exercise {
         slug: "div-by-8",
         name: "Division: divide by 8",
         section: Section::Division,
@@ -1292,7 +1292,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &[divide_by(8)],
     },
-    Lesson {
+    Exercise {
         slug: "div-by-9",
         name: "Division: divide by 9",
         section: Section::Division,
@@ -1300,7 +1300,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &[divide_by(9)],
     },
-    Lesson {
+    Exercise {
         slug: "div-by-10",
         name: "Division: divide by 10",
         section: Section::Division,
@@ -1308,7 +1308,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &[divide_by(10)],
     },
-    Lesson {
+    Exercise {
         slug: "div-by-11",
         name: "Division: divide by 11",
         section: Section::Division,
@@ -1316,7 +1316,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &[divide_by(11)],
     },
-    Lesson {
+    Exercise {
         slug: "div-by-12",
         name: "Division: divide by 12",
         section: Section::Division,
@@ -1324,7 +1324,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: true,
         kinds: &[divide_by(12)],
     },
-    Lesson {
+    Exercise {
         slug: "div-random",
         name: "Division: random",
         section: Section::Division,
@@ -1332,7 +1332,7 @@ const ALL_LESSONS: &[Lesson] = &[
         tile: false,
         kinds: &DIV_TABLES_RANDOM,
     },
-    Lesson {
+    Exercise {
         slug: "random",
         name: "Random",
         section: Section::Mixed,
@@ -1347,19 +1347,19 @@ const ALL_LESSONS: &[Lesson] = &[
     },
 ];
 
-fn find_lesson(slug: &str) -> Option<&'static Lesson> {
-    ALL_LESSONS.iter().find(|lesson| lesson.slug == slug)
+fn find_exercise(slug: &str) -> Option<&'static Exercise> {
+    ALL_EXERCISES.iter().find(|exercise| exercise.slug == slug)
 }
 
-impl Lesson {
+impl Exercise {
     fn crumb(&self) -> Crumb {
         Crumb {
             name: self.name,
-            path: Cow::Owned(format!("lessons/{}", self.slug)),
+            path: Cow::Owned(format!("exercises/{}", self.slug)),
         }
     }
 
-    /// Picks a random question of one of the lesson's kinds.
+    /// Picks a random question of one of the exercise's kinds.
     fn random_question(&self) -> Question {
         self.kinds[rand::random_range(0..self.kinds.len())].random_question()
     }
@@ -1379,7 +1379,7 @@ impl Lesson {
         }
     }
 
-    /// The answer to `x op y`, if the question is of one of the lesson's kinds.
+    /// The answer to `x op y`, if the question is of one of the exercise's kinds.
     fn answer(&self, op: Op, x: u8, y: u8) -> Option<u8> {
         self.kinds.iter().find_map(|kind| kind.answer(op, x, y))
     }
@@ -1461,22 +1461,22 @@ fn answer_box_active(place: usize) -> String {
     format!("$answer.length == {i}")
 }
 
-/// Lesson page: asks a question of one of the lesson's kinds and waits for the
+/// Exercise page: asks a question of one of the exercise's kinds and waits for the
 /// answer digits to be typed, in the op's typing order.
-async fn lesson(
+async fn exercise(
     State(db): State<SqlitePool>,
     jar: CookieJar,
     Path(slug): Path<String>,
 ) -> Result<Response, AppError> {
-    let Some(lesson) = find_lesson(&slug) else {
+    let Some(exercise) = find_exercise(&slug) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let Some(student) = current_student(&db, &jar).await? else {
         // One level below the welcome page.
         return Ok(Redirect::to("../").into_response());
     };
-    let Question { op, x, y } = lesson.random_question();
-    let digits = lesson
+    let Question { op, x, y } = exercise.random_question();
+    let digits = exercise
         .answer(op, x, y)
         .map_or(1, |answer| answer.to_string().len());
     let signals = json!({
@@ -1500,8 +1500,8 @@ async fn lesson(
         "failed": false,
         "score": 0,
         "lastAward": "",
-        // Questions answered or failed so far, and whether that is all the lesson's
-        // questions, which completes the lesson.
+        // Questions answered or failed so far, and whether that is all the exercise's
+        // questions, which completes the exercise.
         "answered": 0,
         "finished": false,
         // The correct digits typed so far, in typing order (see `typing_order`).
@@ -1519,7 +1519,7 @@ async fn lesson(
         && ($_timedQuestion = $question, $askedAt = performance.now())";
     // Every key press is sent to the server, except while a request is in flight,
     // which covers the time a correct answer, a wrong key or a failed question's answer
-    // is shown, and once the question is failed or the lesson is complete. The URL is
+    // is shown, and once the question is failed or the exercise is complete. The URL is
     // relative to this page.
     let on_keydown = format!(
         "$finished || $sending || $failed || @post('{}/key', {{payload: {{\
@@ -1529,15 +1529,15 @@ async fn lesson(
         key: evt.key, code: evt.code, \
         shift: evt.shiftKey, ctrl: evt.ctrlKey, alt: evt.altKey, meta: evt.metaKey, \
         repeat: evt.repeat}}}})",
-        lesson.slug
+        exercise.slug
     );
     // One level below the service root.
     let root = "../";
     Ok(page(
         Layout {
             root,
-            title: lesson.name,
-            crumbs: vec![HOME, LESSONS, lesson.crumb()],
+            title: exercise.name,
+            crumbs: vec![HOME, EXERCISES, exercise.crumb()],
             student: Some(student),
             head: Some(html! {
                 link rel="stylesheet" href={ (root) "assets/style-question.css" };
@@ -1589,27 +1589,27 @@ async fn lesson(
                         {}
                     }
                 }
-                progress."lesson-progress"
-                    max=(LESSON_QUESTIONS)
+                progress."exercise-progress"
+                    max=(EXERCISE_QUESTIONS)
                     value="0"
                     "data-attr:value"="$answered"
-                    aria-label="Lesson progress"
+                    aria-label="Exercise progress"
                 {}
             }
-            // Hidden until Datastar shows it, once the lesson is complete.
+            // Hidden until Datastar shows it, once the exercise is complete.
             div."card"."complete" style="display: none" data-show="$finished" {
-                h1 { "Lesson complete!" }
-                // Replaced by the lesson's chart and statistics when it is recorded.
-                div #(LESSON_SUMMARY_ID) {
+                h1 { "Exercise complete!" }
+                // Replaced by the exercise's chart and statistics when it is recorded.
+                div #(EXERCISE_SUMMARY_ID) {
                     p {
                         "You scored " span."score-value" data-text="$score" { "0" }
                         " points in " span data-text="$question" { "0" } " questions."
                     }
                 }
                 div."choices" {
-                    // Relative to this page: the lesson itself, and the lessons page.
-                    a."button" href=(lesson.slug) { "Practice again" }
-                    a."button" href="../lessons" { "Back to lessons" }
+                    // Relative to this page: the exercise itself, and the exercises page.
+                    a."button" href=(exercise.slug) { "Practice again" }
+                    a."button" href="../exercises" { "Back to exercises" }
                 }
             }
         },
@@ -1617,13 +1617,17 @@ async fn lesson(
     .into_response())
 }
 
-/// Id of the element on the lesson page that a recorded lesson's summary replaces once
-/// the lesson is complete.
-const LESSON_SUMMARY_ID: &str = "lesson-summary";
+/// Id of the element on the exercise page that a recorded exercise's summary replaces once
+/// the exercise is complete.
+const EXERCISE_SUMMARY_ID: &str = "exercise-summary";
 
-/// A summary of a completed lesson's answers: a chart of the digits per second of each
+/// A summary of a completed exercise's answers: a chart of the digits per second of each
 /// question, totals in tiles, then the facts to work on, from the student's speed `goal`.
-fn lesson_summary(lesson: &Lesson, answers: &[db::SessionAnswer], goal: mastery::Speed) -> Markup {
+fn exercise_summary(
+    exercise: &Exercise,
+    answers: &[db::SessionAnswer],
+    goal: mastery::Speed,
+) -> Markup {
     // Failed questions earn no practice time and type no digits, so they count as no
     // speed at all, and are left out of the time an answer takes on average.
     let digits = |answer: &db::SessionAnswer| {
@@ -1664,8 +1668,8 @@ fn lesson_summary(lesson: &Lesson, answers: &[db::SessionAnswer], goal: mastery:
     let total_practice_ms: f64 = answers.iter().map(practice_ms).sum();
     let speed = total_digits as f64 * 1000.0 / total_practice_ms.max(1.0);
     html! {
-        div #(LESSON_SUMMARY_ID) {
-            figure."lesson-chart" {
+        div #(EXERCISE_SUMMARY_ID) {
+            figure."exercise-chart" {
                 figcaption { "Digits per second" }
                 (chart::rate_line("Digits per second for each question", &points, "digits per second"))
             }
@@ -1677,18 +1681,22 @@ fn lesson_summary(lesson: &Lesson, answers: &[db::SessionAnswer], goal: mastery:
                 div { dt { "Practice time" } dd { (practice_time(total_practice_ms.round() as i64)) } }
                 div { dt { "Digits per second" } dd { (format!("{speed:.2}")) } }
             }
-            (work_on_view(lesson, answers, goal))
+            (work_on_view(exercise, answers, goal))
         }
     }
 }
 
-/// The facts a completed lesson's answers show need work, under the most specific
-/// lessons that practice them: those answered with a mistake, or slower on average than
-/// the student's speed `goal`. Knowing a fact in a focused lesson does not mean recalling
-/// it in a mix, so a mixed lesson's weak facts lead to focused practice; a focused
-/// lesson's lead back to itself. Empty when there are none.
-fn work_on_view(lesson: &Lesson, answers: &[db::SessionAnswer], goal: mastery::Speed) -> Markup {
-    /// A fact as first asked in the lesson, with totals over its answers.
+/// The facts a completed exercise's answers show need work, under the most specific
+/// exercises that practice them: those answered with a mistake, or slower on average than
+/// the student's speed `goal`. Knowing a fact in a focused exercise does not mean recalling
+/// it in a mix, so a mixed exercise's weak facts lead to focused practice; a focused
+/// exercise's lead back to itself. Empty when there are none.
+fn work_on_view(
+    exercise: &Exercise,
+    answers: &[db::SessionAnswer],
+    goal: mastery::Speed,
+) -> Markup {
+    /// A fact as first asked in the exercise, with totals over its answers.
     struct Asked {
         key: mastery::FactKey,
         question: (Op, u8, u8),
@@ -1740,7 +1748,7 @@ fn work_on_view(lesson: &Lesson, answers: &[db::SessionAnswer], goal: mastery::S
             .then(b.mean_ms_per_digit().total_cmp(&a.mean_ms_per_digit()))
     });
     let asked: Vec<(Op, u8, u8)> = facts.iter().map(|fact| fact.question).collect();
-    let groups = advice::lessons_for(&asked);
+    let groups = advice::exercises_for(&asked);
     if groups.is_empty() {
         return html! {};
     }
@@ -1749,8 +1757,8 @@ fn work_on_view(lesson: &Lesson, answers: &[db::SessionAnswer], goal: mastery::S
             h2 { "Facts to work on" }
             p."note" {
                 "Missed, or slower than your " (goal.name()) " goal. "
-                @if groups.iter().all(|(other, _)| other.slug == lesson.slug) {
-                    "Practice this lesson again to master them."
+                @if groups.iter().all(|(other, _)| other.slug == exercise.slug) {
+                    "Practice this exercise again to master them."
                 } @else {
                     "Practice them on their own:"
                 }
@@ -1758,10 +1766,10 @@ fn work_on_view(lesson: &Lesson, answers: &[db::SessionAnswer], goal: mastery::S
             ul."choices" {
                 @for (other, labels) in &groups {
                     li {
-                        // Relative to this page, which is a lesson page.
+                        // Relative to this page, which is an exercise page.
                         a."button" href=(other.slug) {
-                            span."lesson-name" { (other.name) }
-                            span."lesson-facts" { (labels.join(", ")) }
+                            span."exercise-name" { (other.name) }
+                            span."exercise-facts" { (labels.join(", ")) }
                         }
                     }
                 }
@@ -1770,7 +1778,7 @@ fn work_on_view(lesson: &Lesson, answers: &[db::SessionAnswer], goal: mastery::S
     }
 }
 
-/// A key press on a lesson page, along with the question it answers.
+/// A key press on an exercise page, along with the question it answers.
 #[derive(Deserialize)]
 #[allow(dead_code)] // The key details beyond `key` are received but not used yet.
 struct KeyPress {
@@ -1830,21 +1838,21 @@ fn session_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i64>,
 /// time, and then a new question is sent. Keys that aren't printable characters are
 /// ignored.
 /// Completed answers and wrong keys are recorded in the page's practice session. Once
-/// [`LESSON_QUESTIONS`] questions are answered or failed, the lesson is complete and no
+/// [`EXERCISE_QUESTIONS`] questions are answered or failed, the exercise is complete and no
 /// new question is sent.
-async fn lesson_key(
+async fn exercise_key(
     State(db): State<SqlitePool>,
     jar: CookieJar,
     Path(slug): Path<String>,
     ReadSignals(state): ReadSignals<KeyPress>,
 ) -> Result<Response, AppError> {
-    let Some(lesson) = find_lesson(&slug) else {
+    let Some(exercise) = find_exercise(&slug) else {
         return Ok(StatusCode::NOT_FOUND.into_response());
     };
     let Some(student) = current_student(&db, &jar).await? else {
         return Ok(StatusCode::FORBIDDEN.into_response());
     };
-    let Some(answer) = lesson.answer(state.op, state.x, state.y) else {
+    let Some(answer) = exercise.answer(state.op, state.x, state.y) else {
         return Ok((StatusCode::BAD_REQUEST, "invalid question").into_response());
     };
     let expected = typing_order(state.op, answer);
@@ -1862,8 +1870,8 @@ async fn lesson_key(
     if state.errors > max_errors {
         return Ok((StatusCode::BAD_REQUEST, "question already failed").into_response());
     }
-    // A complete lesson takes no more answers.
-    if state.question > LESSON_QUESTIONS {
+    // A complete exercise takes no more answers.
+    if state.question > EXERCISE_QUESTIONS {
         return Ok(StatusCode::NO_CONTENT.into_response());
     }
     let correct = state.key == next.to_string();
@@ -1876,7 +1884,7 @@ async fn lesson_key(
     // Completed answers and wrong keys, and so failed questions, are recorded; other
     // keys are not.
     let recorded = complete || wrong;
-    // A session is only recorded in by the student it belongs to, for its own lesson.
+    // A session is only recorded in by the student it belongs to, for its own exercise.
     // The first recorded key press of a visit starts the session, from when the page
     // showed its first question, and the page is sent its id. The guest's practice is
     // never recorded.
@@ -1884,14 +1892,14 @@ async fn lesson_key(
     let session = match state.session {
         _ if student.id == db::GUEST_ID => None,
         Some(id) => {
-            if !db::owns_session(&db, id, &student.id, lesson.slug).await? {
+            if !db::owns_session(&db, id, &student.id, exercise.slug).await? {
                 return Ok(StatusCode::FORBIDDEN.into_response());
             }
             Some(id)
         }
         None if recorded => {
             let opened_at = db::now_ms() - state.elapsed.round() as i64;
-            let id = db::start_session(&db, &student.id, lesson.slug, opened_at).await?;
+            let id = db::start_session(&db, &student.id, exercise.slug, opened_at).await?;
             started = Some(id);
             Some(id)
         }
@@ -1946,26 +1954,26 @@ async fn lesson_key(
             db::record_answer(&db, &answered, db::now_ms()).await?;
         }
     }
-    // The lesson's last question, answered or failed, completes it. A recorded lesson is
+    // The exercise's last question, answered or failed, completes it. A recorded exercise is
     // then summarized from its answers.
-    let finished = (complete || failed) && state.question >= LESSON_QUESTIONS;
+    let finished = (complete || failed) && state.question >= EXERCISE_QUESTIONS;
     let summary = match session {
         Some(session_id) if finished => {
             let goal = student_progress(&db, &student.id).await?.goal;
             let answers = db::session_answers(&db, session_id).await?;
-            Some(lesson_summary(lesson, &answers, goal).into_string())
+            Some(exercise_summary(exercise, &answers, goal).into_string())
         }
         _ => None,
     };
-    // The question after this one, if this key press ends it without ending the lesson.
+    // The question after this one, if this key press ends it without ending the exercise.
     let next = (!finished).then(|| {
         let previous = Question {
             op: state.op,
             x: state.x,
             y: state.y,
         };
-        let Question { op, x, y } = lesson.next_question(previous);
-        let digits = lesson
+        let Question { op, x, y } = exercise.next_question(previous);
+        let digits = exercise
             .answer(op, x, y)
             .map_or(1, |answer| answer.to_string().len());
         json!({
@@ -2066,9 +2074,9 @@ const PROFILE: Crumb = Crumb {
     name: "Profile",
     path: Cow::Borrowed("profile"),
 };
-const LESSONS: Crumb = Crumb {
-    name: "Lessons",
-    path: Cow::Borrowed("lessons"),
+const EXERCISES: Crumb = Crumb {
+    name: "Exercises",
+    path: Cow::Borrowed("exercises"),
 };
 
 /// What the shared layout needs to know about a page.
@@ -2087,7 +2095,7 @@ struct Layout {
     /// Datastar state for the page. It comes before the nav bar so the nav bar
     /// can bind to its signals.
     state: Option<Markup>,
-    /// Shown in the middle of the nav bar, such as a lesson's score.
+    /// Shown in the middle of the nav bar, such as an exercise's score.
     status: Option<Markup>,
 }
 
@@ -2164,20 +2172,20 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn every_lesson_page_renders() {
+    async fn every_exercise_page_renders() {
         let db = db::open_in_memory().await.unwrap();
         let jar = CookieJar::new().add(Cookie::new(STUDENT_COOKIE, db::GUEST_ID));
-        for lesson in ALL_LESSONS {
-            // Enough loads to see questions with every answer length the lesson has.
+        for exercise in ALL_EXERCISES {
+            // Enough loads to see questions with every answer length the exercise has.
             for _ in 0..200 {
-                let response = super::lesson(
+                let response = super::exercise(
                     State(db.clone()),
                     jar.clone(),
-                    Path(lesson.slug.to_string()),
+                    Path(exercise.slug.to_string()),
                 )
                 .await
-                .unwrap_or_else(|err| panic!("{}: {:#}", lesson.slug, err.0));
-                assert_eq!(response.status(), StatusCode::OK, "{}", lesson.slug);
+                .unwrap_or_else(|err| panic!("{}: {:#}", exercise.slug, err.0));
+                assert_eq!(response.status(), StatusCode::OK, "{}", exercise.slug);
             }
         }
     }
@@ -2303,7 +2311,7 @@ mod tests {
         jar: CookieJar,
         signals: ReadSignals<KeyPress>,
     ) -> (StatusCode, String) {
-        let response = lesson_key(
+        let response = exercise_key(
             State(db.clone()),
             jar,
             Path("mul-times-7".to_string()),
@@ -2326,10 +2334,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lesson_answers_are_recorded_and_shown_on_the_welcome_page() {
+    async fn exercise_answers_are_recorded_and_shown_on_the_welcome_page() {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
-        let response = lesson(
+        let response = exercise(
             State(db.clone()),
             signed_in("erin"),
             Path("mul-times-7".to_string()),
@@ -2340,7 +2348,7 @@ mod tests {
         assert_eq!(
             session_count(&db).await,
             0,
-            "opening a lesson starts no session"
+            "opening an exercise starts no session"
         );
 
         // A wrong key starts the session and sends its id back.
@@ -2400,7 +2408,7 @@ mod tests {
             2,
             "{page}"
         );
-        assert_eq!(page.matches("Lessons Logged").count(), 3, "{page}");
+        assert_eq!(page.matches("Exercises Logged").count(), 3, "{page}");
     }
 
     #[test]
@@ -2426,45 +2434,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_lesson_is_complete_after_its_last_question() {
+    async fn an_exercise_is_complete_after_its_last_question() {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
         // A question before the last is followed by a new question.
         let mut short = key_press(None, "5", "6", false);
-        short.0.question = LESSON_QUESTIONS - 1;
+        short.0.question = EXERCISE_QUESTIONS - 1;
         let (_, events) = press_and_read(&db, signed_in("erin"), short).await;
         assert!(!events.contains("finished"), "{events}");
         assert!(
-            events.contains(&format!(r#""answered":{}"#, LESSON_QUESTIONS - 1)),
+            events.contains(&format!(r#""answered":{}"#, EXERCISE_QUESTIONS - 1)),
             "{events}"
         );
         assert!(
-            events.contains(&format!(r#""question":{LESSON_QUESTIONS}"#)),
+            events.contains(&format!(r#""question":{EXERCISE_QUESTIONS}"#)),
             "{events}"
         );
-        // The last completes the lesson instead.
+        // The last completes the exercise instead.
         let mut last = key_press(Some(1), "5", "6", false);
-        last.0.question = LESSON_QUESTIONS;
+        last.0.question = EXERCISE_QUESTIONS;
         let (_, events) = press_and_read(&db, signed_in("erin"), last).await;
         assert!(events.contains(r#""finished":true"#), "{events}");
         assert!(
-            !events.contains(&format!(r#""question":{}"#, LESSON_QUESTIONS + 1)),
+            !events.contains(&format!(r#""question":{}"#, EXERCISE_QUESTIONS + 1)),
             "{events}"
         );
-        // The recorded lesson's summary replaces the plain score, with a point on the
+        // The recorded exercise's summary replaces the plain score, with a point on the
         // chart for each of its 2 recorded questions.
         assert!(
             events.contains(r#"datastar-patch-elements"#)
-                && events.contains(r#"<div id="lesson-summary">"#),
+                && events.contains(r#"<div id="exercise-summary">"#),
             "{events}"
         );
         assert_eq!(events.matches("<circle").count(), 2, "{events}");
         let stats = db::student_stats(&db, "erin", 0).await.unwrap();
         assert_eq!(stats.totals.questions, 2);
 
-        // A complete lesson records no more answers.
+        // A complete exercise records no more answers.
         let mut after = key_press(Some(1), "5", "6", false);
-        after.0.question = LESSON_QUESTIONS + 1;
+        after.0.question = EXERCISE_QUESTIONS + 1;
         let (status, events) = press_and_read(&db, signed_in("erin"), after).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert!(events.is_empty(), "{events}");
@@ -2473,16 +2481,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_last_question_completes_the_lesson() {
+    async fn a_failed_last_question_completes_the_exercise() {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
         let mut failing = key_press(None, "", "9", true);
-        failing.0.question = LESSON_QUESTIONS;
+        failing.0.question = EXERCISE_QUESTIONS;
         failing.0.errors = max_errors(2);
         let (_, events) = press_and_read(&db, signed_in("erin"), failing).await;
         assert!(events.contains(r#""failed":true"#), "{events}");
         assert!(events.contains(r#""finished":true"#), "{events}");
-        assert!(events.contains(r#"<div id="lesson-summary">"#), "{events}");
+        assert!(
+            events.contains(r#"<div id="exercise-summary">"#),
+            "{events}"
+        );
     }
 
     #[tokio::test]
@@ -2655,8 +2666,8 @@ mod tests {
     }
 
     #[test]
-    fn a_mixed_lesson_sends_its_weak_facts_to_focused_lessons() {
-        let mixed = find_lesson("mul-random").unwrap();
+    fn a_mixed_exercise_sends_its_weak_facts_to_focused_exercises() {
+        let mixed = find_exercise("mul-random").unwrap();
         let answers = [
             session_answer("*", 8, 7, 800.0, true),
             session_answer("*", 3, 4, 900.0, false),
@@ -2688,16 +2699,19 @@ mod tests {
     }
 
     #[test]
-    fn a_focused_lesson_sends_its_weak_facts_back_to_itself() {
-        let times_7 = find_lesson("mul-times-7").unwrap();
+    fn a_focused_exercise_sends_its_weak_facts_back_to_itself() {
+        let times_7 = find_exercise("mul-times-7").unwrap();
         let answers = [session_answer("*", 7, 8, 800.0, true)];
         let summary = work_on_view(times_7, &answers, mastery::Speed::Gold).into_string();
-        assert!(summary.contains("Practice this lesson again"), "{summary}");
+        assert!(
+            summary.contains("Practice this exercise again"),
+            "{summary}"
+        );
     }
 
-    async fn lessons_page(db: &SqlitePool, student_id: &str) -> String {
+    async fn exercises_page(db: &SqlitePool, student_id: &str) -> String {
         let jar = CookieJar::new().add(Cookie::new(STUDENT_COOKIE, student_id.to_string()));
-        let response = lessons(State(db.clone()), jar)
+        let response = exercises(State(db.clone()), jar)
             .await
             .unwrap_or_else(|err| panic!("{:#}", err.0));
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -2707,7 +2721,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_lessons_page_shows_progress_toward_the_speed_goal() {
+    async fn the_exercises_page_shows_progress_toward_the_speed_goal() {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
         let practice = Practice {
@@ -2719,10 +2733,10 @@ mod tests {
             slow_facts: Vec::new(),
             missed_facts: Vec::new(),
         };
-        simulate_lesson(&db, "erin", Some("mul-times-7"), &practice)
+        simulate_exercise(&db, "erin", Some("mul-times-7"), &practice)
             .await
             .unwrap();
-        let page = lessons_page(&db, "erin").await;
+        let page = exercises_page(&db, "erin").await;
         // Erin's age is not known, so her goal starts at Bronze, which times 7 reaches.
         assert!(page.contains("Your speed goal"), "{page}");
         assert!(page.contains("At your Bronze goal."), "{page}");
@@ -2730,9 +2744,9 @@ mod tests {
         assert!(page.contains(r#"title="Not started.""#), "{page}");
 
         // The guest's practice is not recorded, so there is no progress to show.
-        let page = lessons_page(&db, db::GUEST_ID).await;
+        let page = exercises_page(&db, db::GUEST_ID).await;
         assert!(!page.contains("Your speed goal"), "{page}");
-        assert!(!page.contains("lesson-status"), "{page}");
+        assert!(!page.contains("exercise-status"), "{page}");
     }
 
     #[tokio::test]
@@ -2756,14 +2770,14 @@ mod tests {
     }
 
     #[test]
-    fn random_questions_are_of_their_lessons_kinds() {
-        for lesson in ALL_LESSONS {
+    fn random_questions_are_of_their_exercises_kinds() {
+        for exercise in ALL_EXERCISES {
             for _ in 0..1000 {
-                let Question { op, x, y } = lesson.random_question();
+                let Question { op, x, y } = exercise.random_question();
                 assert!(
-                    lesson.answer(op, x, y).is_some(),
+                    exercise.answer(op, x, y).is_some(),
                     "{}: {x} {} {y}",
-                    lesson.slug,
+                    exercise.slug,
                     op.signal()
                 );
             }
@@ -2775,12 +2789,12 @@ mod tests {
         // Adding single digits without carrying has 55 questions with only 10 answers,
         // so about 1 in 8 random questions would share the answer of the one before.
         // Discarding 80% of those brings that to about 1 in 35.
-        let lesson = find_lesson("add-single-no-carry").unwrap();
-        let answer = |q: Question| lesson.answer(q.op, q.x, q.y).unwrap();
-        let mut previous = lesson.random_question();
+        let exercise = find_exercise("add-single-no-carry").unwrap();
+        let answer = |q: Question| exercise.answer(q.op, q.x, q.y).unwrap();
+        let mut previous = exercise.random_question();
         let mut same = 0;
         for _ in 0..10_000 {
-            let question = lesson.next_question(previous);
+            let question = exercise.next_question(previous);
             same += usize::from(answer(question) == answer(previous));
             previous = question;
         }
@@ -2791,11 +2805,11 @@ mod tests {
     fn repeated_questions_are_rare() {
         // Dividing by 7 has 11 questions, so about 1 in 11 random questions would repeat
         // the one before. Discarding 80% of repeats brings that to about 1 in 50.
-        let lesson = find_lesson("div-by-7").unwrap();
-        let mut previous = lesson.random_question();
+        let exercise = find_exercise("div-by-7").unwrap();
+        let mut previous = exercise.random_question();
         let mut repeats = 0;
         for _ in 0..10_000 {
-            let question = lesson.next_question(previous);
+            let question = exercise.next_question(previous);
             repeats += usize::from(question == previous);
             previous = question;
         }

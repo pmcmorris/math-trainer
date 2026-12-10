@@ -6,9 +6,12 @@ Any project specific terms should be clarified here.
 |:-----|:-------------|:------------|
 | Student | | Registered users who practice math on the site |
 | Guest | | A student selection for practicing without a registered student; identified by the student id `guest` |
+| Exercise | | Practice of one specific skill, such as the times 7 table, to build speed and accuracy; it teaches nothing new. Each asks a set number of questions |
+| Lesson | | Teaches something new, such as a method or a concept; separate from exercises and tests. Not built yet |
+| Test | | Measures a student's proficiency in an area rather than building a skill up, though taking tests is still good practice; separate from exercises and lessons. Not built yet |
 | Fact | | A question as it is judged, such as 7 × 8; for addition and multiplication, 8 × 7 is the same fact |
-| Level | | How well a fact or lesson is known: not started, learning, accurate, or fluent at a speed; see [Progress and Mastery](design.md#progress-and-mastery) |
-| Speed | Bronze, Silver, Gold, Platinum | A limit on the time per digit of an answer that a fluent fact or lesson is answered within |
+| Level | | How well a fact or exercise is known: not started, learning, accurate, or fluent at a speed; see [Progress and Mastery](design.md#progress-and-mastery) |
+| Speed | Bronze, Silver, Gold, Platinum | A limit on the time per digit of an answer that a fluent fact or exercise is answered within |
 | Speed goal | Goal | The speed a student is working toward, set by their age and raised as they advance |
-| Review due | Time to review | A lesson that is accurate or better but has not been practiced for weeks |
+| Review due | Time to review | An exercise that is accurate or better but has not been practiced for weeks |
 | Failed question | Missed | A question that took more wrong keys than it allows; it earns no points or practice time, and its correct answer is shown in green on a red card |

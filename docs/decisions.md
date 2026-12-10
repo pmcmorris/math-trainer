@@ -46,8 +46,13 @@ Persistent data, such as students, progress, statistics, and practice sessions, 
 - Revisit this decision, most likely in favor of PostgreSQL, if the service must run as more than one instance or across more than one host.
 
 ### Judge mastery per fact against fixed speed goals
-A student's mastery of a lesson is worked out from their recent answers to each of its facts, not stored and not tracked per lesson.
-- Answers count toward a lesson only when given in it, or in a broader lesson that asks every fact it does, since recall within a small set of facts does not carry over to a mix; each answer records the lesson it was given in.
-- Mastery is measured against fixed speeds rather than the student's own average, so a lesson can be achieved; the student's average is still used to pick their weakest facts.
+A student's mastery of an exercise is worked out from their recent answers to each of its facts, not stored and not tracked per exercise.
+- Answers count toward an exercise only when given in it, or in a broader exercise that asks every fact it does, since recall within a small set of facts does not carry over to a mix; each answer records the exercise it was given in.
+- Mastery is measured against fixed speeds rather than the student's own average, so an exercise can be achieved; the student's average is still used to pick their weakest facts.
 - Each student's speed goal comes from their age and how far they have advanced, so it is worked out rather than set by hand.
-- Lessons are recommended, never locked.
+- Exercises are recommended, never locked.
+
+### Keep exercises, lessons and tests separate
+Exercises practice a skill, lessons teach one, and tests measure proficiency, so each is its own kind of activity rather than a variant of another.
+- Code, URLs, data and documentation name each by its own term; what practices a skill is an exercise, never a lesson.
+- Lessons and tests get their own definitions, pages and records when they are built, rather than reusing those of exercises.

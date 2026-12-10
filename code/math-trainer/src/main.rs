@@ -41,21 +41,21 @@ enum Command {
         #[arg(value_name = "YYYY-MM")]
         born: BirthMonth,
     },
-    /// Records a simulated lesson for a student, as if they had practiced it on the site,
+    /// Records a simulated exercise for a student, as if they had practiced it on the site,
     /// to try out statistics.
-    SimulateLesson {
+    SimulateExercise {
         /// Id of the student who practices.
         student: String,
-        /// Lesson to practice, such as `mul-times-7`. A random lesson when left out.
-        lesson: Option<String>,
-        /// Questions answered in the lesson. Until the lesson is complete when left out,
-        /// as lessons on the site are.
+        /// Exercise to practice, such as `mul-times-7`. A random exercise when left out.
+        exercise: Option<String>,
+        /// Questions answered in the exercise. Until the exercise is complete when left out,
+        /// as exercises on the site are.
         #[arg(long)]
         questions: Option<u32>,
-        /// Whole days before now that the lesson ends.
+        /// Whole days before now that the exercise ends.
         #[arg(long, default_value_t = 0)]
         days_ago: u32,
-        /// Minutes before that the lesson ends, to spread lessons through a day.
+        /// Minutes before that the exercise ends, to spread exercises through a day.
         #[arg(long, default_value_t = 0)]
         minutes_ago: u32,
         /// Chance, from 0 to 1, of a wrong key while answering a question.
@@ -138,9 +138,9 @@ async fn run(db: &sqlx::SqlitePool, command: Command) -> anyhow::Result<()> {
                 born.year, born.month
             );
         }
-        Command::SimulateLesson {
+        Command::SimulateExercise {
             student,
-            lesson,
+            exercise,
             questions,
             days_ago,
             minutes_ago,
@@ -159,7 +159,8 @@ async fn run(db: &sqlx::SqlitePool, command: Command) -> anyhow::Result<()> {
                 missed_facts,
             };
             let simulated =
-                math_trainer::simulate_lesson(db, &student, lesson.as_deref(), &practice).await?;
+                math_trainer::simulate_exercise(db, &student, exercise.as_deref(), &practice)
+                    .await?;
             let when = match days_ago {
                 0 => "today".to_string(),
                 1 => "yesterday".to_string(),
@@ -167,7 +168,7 @@ async fn run(db: &sqlx::SqlitePool, command: Command) -> anyhow::Result<()> {
             };
             println!(
                 "simulated {} for {student} {when}: {} questions, {} with mistakes, {} points",
-                simulated.lesson_name, simulated.questions, simulated.mistakes, simulated.points
+                simulated.exercise_name, simulated.questions, simulated.mistakes, simulated.points
             );
         }
     }

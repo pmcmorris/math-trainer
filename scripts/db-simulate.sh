@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Populates the local development database with a month of simulated practice for the
 # test student patrick, to try out statistics. Patrick practices on 4 to 6 days of each
-# week, 2 to 5 lessons a day, and makes fewer mistakes and answers faster as the month
+# week, 2 to 5 exercises a day, and makes fewer mistakes and answers faster as the month
 # goes on. A few facts stay hard for him all month, mostly in the times 7 table, so the
-# welcome page has weak facts and lessons to recommend.
+# welcome page has weak facts and exercises to recommend.
 #
 # Run it on a fresh database, such as right after scripts/db-reset.sh: running it again
 # adds another month on top. It is safe to run while the server is running.
@@ -54,15 +54,15 @@ for day in "${practice_days[@]}"; do
     mistake_rate=$(progressing "$first_mistake_rate" "$last_mistake_rate" "$progress")
     seconds_per_digit=$(progressing "$first_seconds_per_digit" "$last_seconds_per_digit" "$progress")
 
-    # The day's lessons, one after another, with a short break between them. The last
+    # The day's exercises, one after another, with a short break between them. The last
     # one ends up to 4 hours before this time of day.
-    lessons=$((RANDOM % 4 + 2))
+    exercises=$((RANDOM % 4 + 2))
     last_minutes_ago=$((RANDOM % 240))
     minutes_between=$((RANDOM % 16 + 10))
-    for ((lesson = 1; lesson <= lessons; lesson++)); do
-        ./target/debug/math-trainer simulate-lesson "$student" \
+    for ((exercise = 1; exercise <= exercises; exercise++)); do
+        ./target/debug/math-trainer simulate-exercise "$student" \
             --days-ago "$day" \
-            --minutes-ago $((last_minutes_ago + (lessons - lesson) * minutes_between)) \
+            --minutes-ago $((last_minutes_ago + (exercises - exercise) * minutes_between)) \
             --mistake-rate "$mistake_rate" \
             --seconds-per-digit "$seconds_per_digit" \
             "${hard_facts[@]}"
