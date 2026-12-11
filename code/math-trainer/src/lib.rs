@@ -29,7 +29,10 @@ use serde_json::json;
 use sqlx::SqlitePool;
 
 use db::Student;
-pub use db::{Hand, add_student, open as open_database, set_birth_month, set_hand};
+pub use db::{
+    Hand, add_student, award_gold, gold_balance, now_ms, open as open_database,
+    set_birth_month, set_hand,
+};
 pub use simulate::{HardFact, Practice, Simulated, simulate_exercise};
 
 /// Name of the cookie that identifies the current student.

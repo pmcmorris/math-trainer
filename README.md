@@ -52,6 +52,12 @@ To set them for a student added without them, use `set-birth-month`:
 cargo run --bin math-trainer -- set-birth-month erin 2018-09
 ```
 
+To award a student gold, such as a bonus from a parent or teacher, with an optional note of why:
+
+```
+cargo run --bin math-trainer -- award-gold erin 2000 --note "tidied room"
+```
+
 To start over with a fresh database holding the test students, Orion among them left-handed, stop the server and run:
 
 ```

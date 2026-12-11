@@ -53,6 +53,17 @@ enum Command {
         /// `left` or `right`.
         hand: math_trainer::Hand,
     },
+    /// Awards a registered student gold, adding it to their balance, such as a bonus from a
+    /// parent or teacher.
+    AwardGold {
+        /// Id of the student.
+        id: String,
+        /// Gold to award.
+        gold: u32,
+        /// Why the gold is awarded, kept with the award.
+        #[arg(long)]
+        note: Option<String>,
+    },
     /// Records a simulated exercise for a student, as if they had practiced it on the site,
     /// to try out statistics.
     SimulateExercise {
@@ -161,6 +172,12 @@ async fn run(db: &sqlx::SqlitePool, command: Command) -> anyhow::Result<()> {
         Command::SetHand { id, hand } => {
             math_trainer::set_hand(db, &id, hand).await?;
             println!("set {id}'s hand to {}", hand.as_str());
+        }
+        Command::AwardGold { id, gold, note } => {
+            math_trainer::award_gold(db, &id, gold, note.as_deref(), math_trainer::now_ms())
+                .await?;
+            let balance = math_trainer::gold_balance(db, &id).await?;
+            println!("awarded {id} {gold} gold; their balance is now {balance} gold");
         }
         Command::SimulateExercise {
             student,

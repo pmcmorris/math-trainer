@@ -552,14 +552,17 @@ pub async fn days_since_practice(db: &SqlitePool, student_id: &str) -> sqlx::Res
     .await
 }
 
-/// SQL for a student's gold balance: the gold earned over all their answers, less the gold
-/// spent in the store. `$student` is the SQL naming the student's id.
+/// SQL for a student's gold balance: the gold earned over all their answers, plus the gold
+/// awarded to them, less the gold spent in the store. `$student` is the SQL naming the
+/// student's id.
 macro_rules! gold_balance_sql {
     ($student:literal) => {
         concat!(
             "(SELECT COALESCE(SUM(a.gold), 0) \
               FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
               WHERE s.student_id = ",
+            $student,
+            ") + (SELECT COALESCE(SUM(g.gold), 0) FROM gold_awards g WHERE g.student_id = ",
             $student,
             ") - (SELECT COALESCE(SUM(p.price), 0) FROM purchases p WHERE p.student_id = ",
             $student,
@@ -569,12 +572,45 @@ macro_rules! gold_balance_sql {
 }
 
 /// The gold a student has to spend: all the gold their answers have earned, over all
-/// time, less what they have spent in the store.
+/// time, and all that has been awarded to them, less what they have spent in the store.
 pub async fn gold_balance(db: &SqlitePool, student_id: &str) -> sqlx::Result<i64> {
     sqlx::query_scalar(concat!("SELECT ", gold_balance_sql!("?1")))
         .bind(student_id)
         .fetch_one(db)
         .await
+}
+
+/// Awards a registered student `gold` at time `at`, in Unix milliseconds, adding it to
+/// their balance, with an optional `note` of why.
+pub async fn award_gold(
+    db: &SqlitePool,
+    id: &str,
+    gold: u32,
+    note: Option<&str>,
+    at: i64,
+) -> anyhow::Result<()> {
+    if gold == 0 {
+        bail!("an award is at least 1 gold");
+    }
+    if id == GUEST_ID {
+        bail!("the guest's practice is not recorded, so the guest has no gold");
+    }
+    let inserted = sqlx::query(
+        "INSERT INTO gold_awards (student_id, gold, note, awarded_at) \
+         SELECT id, ?, ?, ? FROM students WHERE id = ?",
+    )
+    .bind(gold)
+    .bind(note)
+    .bind(at)
+    .bind(id)
+    .execute(db)
+    .await
+    .context("awarding gold")?
+    .rows_affected();
+    if inserted == 0 {
+        bail!("there is no student with the id `{id}`");
+    }
+    Ok(())
 }
 
 /// Records that a student bought an item for `price` gold at time `at`, in Unix
@@ -1195,5 +1231,24 @@ mod tests {
         add_student(&db, "erin", "Erin").await.unwrap();
         let err = add_student(&db, "erin", "Erin Again").await.unwrap_err();
         assert!(err.to_string().contains("already exists"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn awarded_gold_adds_to_the_balance() {
+        let db = open_in_memory().await.unwrap();
+        add_student(&db, "erin", "Erin").await.unwrap();
+        let now = now_ms();
+        award_gold(&db, "erin", 2000, Some("tidied room"), now)
+            .await
+            .unwrap();
+        award_gold(&db, "erin", 500, None, now).await.unwrap();
+        assert_eq!(gold_balance(&db, "erin").await.unwrap(), 2500);
+        // Awarded gold can be spent.
+        assert!(buy(&db, "erin", "item", "Item", 1500, now).await.unwrap());
+        assert_eq!(gold_balance(&db, "erin").await.unwrap(), 1000);
+
+        assert!(award_gold(&db, "erin", 0, None, now).await.is_err());
+        assert!(award_gold(&db, "nobody", 100, None, now).await.is_err());
+        assert!(award_gold(&db, GUEST_ID, 100, None, now).await.is_err());
     }
 }

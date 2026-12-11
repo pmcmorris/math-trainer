@@ -62,7 +62,8 @@ gold = floor(accuracy × speed × heat × difficulty × (base + per_digit × dig
 For example, a two-digit answer typed cleanly in 2.25 seconds, 1.125 seconds a digit, earns `floor(1 × 1.5 × 1 × 1 × 50.5)` = 75 gold.
 
 Earning gold plays a short sound of coins.
-A student's gold balance is all the gold they have earned, less what they have spent in the store, carried forward from day to day.
+A student's gold balance is all the gold they have earned, plus any awarded to them, less what they have spent in the store, carried forward from day to day.
+Gold is awarded by hand with the `award-gold` command, such as a bonus from a parent or teacher, and is kept with an optional note of why; awards add to the balance but are not counted as gold earned in the practice statistics.
 It is shown in the nav bar just left of their name; during an exercise it rises as gold is earned.
 Guest practice is not recorded, so the guest has no balance.
 
