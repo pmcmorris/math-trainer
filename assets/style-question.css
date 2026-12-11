@@ -99,3 +99,70 @@
 .work-on h2 { margin: 0 0 0.25rem; font-size: 1.1rem; font-weight: 600; }
 .work-on .note { margin: 0 0 0.75rem; font-size: 0.9rem; }
 .work-on .choices li { margin: 0.5rem 0; }
+/* The question and the number pad. In portrait the pad goes below the question; in
+   landscape it goes beside it, on the side of the student's writing hand. */
+.practice {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1.5rem;
+    margin: 2rem auto;
+}
+.practice .card { margin: 0; }
+@media (orientation: landscape) {
+    .practice { flex-direction: row; justify-content: center; gap: 2.5rem; }
+    .practice.pad-left { flex-direction: row-reverse; }
+}
+/* Buttons for typing an answer by touch, laid out like a keyboard's number pad: 7, 8 and
+   9 on top, and along the bottom 0, two columns wide, and a decimal point. Shown only on
+   devices with a touch screen. */
+.number-pad {
+    --key: 4.25rem;
+    display: none;
+    grid-template-columns: repeat(3, var(--key));
+    gap: 0.6rem;
+}
+@media (any-pointer: coarse) {
+    .number-pad { display: grid; }
+}
+.number-pad button {
+    width: var(--key);
+    height: var(--key);
+    padding: 0;
+    font-size: 1.75rem;
+    font-variant-numeric: tabular-nums;
+    /* Round keys, and a pill for the wide 0. */
+    border-radius: calc(var(--key) / 2);
+    /* Fast taps type digits rather than zoom or select. */
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+}
+.number-pad button.zero { grid-column: span 2; width: auto; }
+/* No hover color: touch screens keep a tapped button hovered until the next tap
+   elsewhere, which would leave the last digit lit for the next question. A touched button
+   lights up for a moment instead. */
+.number-pad button:hover { border-color: var(--border); }
+.number-pad button.pressed { background: var(--border); border-color: var(--accent); }
+/* Short screens, such as a phone on its side: a smaller question and pad, so both fit
+   without scrolling. */
+@media (orientation: landscape) and (max-height: 32rem) {
+    main { padding-block: 0.5rem; }
+    .practice { margin: 0 auto; }
+    .practice .card { padding: 0.75rem 1.75rem; }
+    .practice .question-number { margin-bottom: 0.5rem; font-size: 1rem; }
+    .practice .question { font-size: 2.25rem; }
+    .practice .exercise-progress { margin-top: 0.75rem; }
+    .number-pad {
+        --key: min(3.5rem, calc((100dvh - 6rem) / 4.6));
+        gap: 0.4rem;
+    }
+}
+/* Narrow screens held upright: a little less space around the question, to leave room
+   for the pad below it. */
+@media (orientation: portrait) and (max-width: 30rem) {
+    .practice { margin: 1rem auto; gap: 1rem; }
+    .practice .card { padding: 1.25rem 2rem; }
+    .practice .question-number { margin-bottom: 1rem; }
+}

@@ -42,19 +42,43 @@ main {
     background: var(--surface);
     border-bottom: 1px solid var(--border);
 }
+/* The breadcrumbs stay on one line: the current page's name, the last crumb, has a
+   limit to its width and is cut short with an ellipsis when it is long, or when the bar
+   is too narrow for it. */
 .crumbs {
     display: flex;
-    flex-wrap: wrap;
+    align-items: center;
     gap: 0.5rem;
+    min-width: 0;
     margin: 0;
     padding: 0;
     list-style: none;
 }
-.crumbs li { display: flex; gap: 0.5rem; margin: 0; }
+.crumbs li { display: flex; align-items: center; gap: 0.5rem; margin: 0; flex: none; }
 .crumbs a { text-decoration: none; }
 .crumbs a:hover { text-decoration: underline; }
 .crumbs .separator { color: var(--text-muted); }
-.nav-status { color: var(--text-muted); }
+.crumbs .crumb-current { flex: 0 1 auto; min-width: 0; }
+.crumb-current .crumb-name {
+    display: block;
+    max-width: 16rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.crumb-name { display: inline-flex; align-items: center; }
+.house { display: block; }
+/* The `…` button that stands for the levels left out of the compact nav bar. */
+.crumbs .crumb-more { display: none; }
+.crumb-menu { position: relative; }
+.crumb-menu .crumb-more-button {
+    padding: 0 0.4rem;
+    line-height: 1.2;
+    color: var(--accent);
+    background: none;
+}
+.crumb-menu .menu { right: auto; left: 0; }
+.nav-status { color: var(--text-muted); white-space: nowrap; }
 .nav-student { justify-self: end; display: flex; align-items: center; gap: 1rem; }
 /* The student's heat, as a flame just left of their gold, once it is above 1. */
 .heat { font-size: 1.1rem; line-height: 1; margin-right: -0.5rem; }
@@ -112,6 +136,24 @@ main {
 }
 .menu a:hover,
 .menu button:hover { background: var(--border); }
+/* The compact nav bar, for narrow screens such as phones, where the full bar does not fit
+   on one line: the levels between the home page and the current page fold into a `…`
+   menu, and during an exercise the gold it has earned is shown as a total only, with the
+   student's balance left out. */
+@container (max-width: 56rem) {
+    .navbar {
+        grid-template-columns: minmax(0, 1fr) auto auto;
+        gap: 0.75rem;
+        padding: 0.5rem 1rem;
+    }
+    .crumbs .crumb-middle { display: none; }
+    .crumbs .crumb-more { display: flex; }
+    .crumb-current .crumb-name { max-width: 100%; }
+    .gold-earned .gold-earned-label,
+    .gold-earned .last-award,
+    .nav-student .gold-balance.live { display: none; }
+    .nav-student .heat { margin-right: 0; }
+}
 .welcome { text-align: center; }
 /* A centered column of equal, wide buttons; narrower on small screens. */
 .choices { width: min(28rem, 100%); margin: 0 auto; }

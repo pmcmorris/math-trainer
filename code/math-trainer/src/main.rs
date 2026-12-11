@@ -31,6 +31,10 @@ enum Command {
         /// goal they start with.
         #[arg(long, value_name = "YYYY-MM")]
         born: Option<BirthMonth>,
+        /// The hand the student writes with, `left` or `right`, which puts the number pad
+        /// on that side. Right when left out.
+        #[arg(long)]
+        hand: Option<math_trainer::Hand>,
     },
     /// Records the year and month a registered student was born, which sets the speed goal
     /// they start with.
@@ -40,6 +44,14 @@ enum Command {
         /// Year and month the student was born, such as `2016-04`.
         #[arg(value_name = "YYYY-MM")]
         born: BirthMonth,
+    },
+    /// Records the hand a registered student writes with, which puts the number pad on
+    /// that side.
+    SetHand {
+        /// Id of the student.
+        id: String,
+        /// `left` or `right`.
+        hand: math_trainer::Hand,
     },
     /// Records a simulated exercise for a student, as if they had practiced it on the site,
     /// to try out statistics.
@@ -124,10 +136,18 @@ async fn main() -> anyhow::Result<()> {
 /// Runs a command other than serving the site.
 async fn run(db: &sqlx::SqlitePool, command: Command) -> anyhow::Result<()> {
     match command {
-        Command::AddStudent { id, name, born } => {
+        Command::AddStudent {
+            id,
+            name,
+            born,
+            hand,
+        } => {
             math_trainer::add_student(db, &id, &name).await?;
             if let Some(born) = born {
                 math_trainer::set_birth_month(db, &id, born.year, born.month).await?;
+            }
+            if let Some(hand) = hand {
+                math_trainer::set_hand(db, &id, hand).await?;
             }
             println!("added student {name} ({id})");
         }
@@ -137,6 +157,10 @@ async fn run(db: &sqlx::SqlitePool, command: Command) -> anyhow::Result<()> {
                 "set {id}'s birth month to {:04}-{:02}",
                 born.year, born.month
             );
+        }
+        Command::SetHand { id, hand } => {
+            math_trainer::set_hand(db, &id, hand).await?;
+            println!("set {id}'s hand to {}", hand.as_str());
         }
         Command::SimulateExercise {
             student,

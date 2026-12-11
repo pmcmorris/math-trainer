@@ -12,6 +12,17 @@ Students work through three kinds of activity, each with its own purpose:
 
 Each is kept separate, since they differ in how they are presented, recorded and judged.
 
+## Nav Bar
+
+A bar across the top of every page shows where the student is, as breadcrumbs from the home page, then the gold earned in an exercise, then the student's heat, gold balance and name.
+It stays on one line: the home page is a house, and the current page's name is cut short with an ellipsis when it is long, showing in full on hover.
+
+On narrow screens, such as phones, the bar is compact:
+
+- The levels between the home page and the current page fold into a `…` button, which opens a menu of them.
+- An exercise shows only the total gold it has earned, without what the last answer added.
+- During an exercise, the gold balance is left out; other pages still show it.
+
 ## Answering Questions
 
 An exercise asks 20 questions, and is complete once the last is answered or failed; a bar under the question shows how many are done.
@@ -21,6 +32,15 @@ Answer digits are typed one at a time, in the op's typing order; a wrong key is 
 So that pressing every key until one is right earns nothing, a question allows `floor(digits × 1.5) + 1` wrong keys: 2 for a one-digit answer, 4 for two digits, 5 for three.
 The next wrong key fails the question: the card turns red, the correct answer fills the boxes in green, no keys are taken, and after 2 seconds the next question is asked.
 A failed question earns no gold and no practice time, and is recorded as an answer with a mistake, so the fact still counts against the student; for speed it counts as the slowest an answer can be.
+
+### Number Pad
+
+On devices with a touch screen, a number pad lets students answer without a keyboard.
+It is laid out like a keyboard's number pad: 7, 8 and 9 on top, and along the bottom 0, two columns wide, and a decimal point, which is disabled unless the exercise uses decimals; none do yet.
+A digit tapped on the pad is the same as the digit typed on a keyboard, and is sent as soon as the button is touched rather than when the finger lifts, so answers by touch are timed as fairly as typed ones.
+A touched button lights up for a tenth of a second, so each tap is seen without the last digit staying lit for the next question.
+In portrait the pad goes below the question; in landscape it goes beside it, on the side of the hand the student writes with, so left-handed students have it on the left.
+Students write with their right hand unless set otherwise; for now the hand is set with the `set-hand` command, until there is a preferences page for students to change it themselves.
 
 ## Gold
 

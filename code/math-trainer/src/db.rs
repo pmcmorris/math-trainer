@@ -15,6 +15,39 @@ pub const GUEST_ID: &str = "guest";
 pub struct Student {
     pub id: String,
     pub name: String,
+    pub hand: Hand,
+}
+
+/// The hand a student writes with, which decides which side of the question the number
+/// pad goes on in landscape.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, sqlx::Type)]
+#[sqlx(rename_all = "lowercase")]
+pub enum Hand {
+    Left,
+    #[default]
+    Right,
+}
+
+impl Hand {
+    /// The hand as stored and written on the command line, `left` or `right`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Hand::Left => "left",
+            Hand::Right => "right",
+        }
+    }
+}
+
+impl std::str::FromStr for Hand {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> anyhow::Result<Self> {
+        match s {
+            "left" => Ok(Hand::Left),
+            "right" => Ok(Hand::Right),
+            _ => bail!("a hand is `left` or `right`"),
+        }
+    }
 }
 
 impl Student {
@@ -24,6 +57,7 @@ impl Student {
         Student {
             id: GUEST_ID.to_string(),
             name: "Guest".to_string(),
+            hand: Hand::default(),
         }
     }
 }
@@ -76,7 +110,7 @@ async fn migrate(db: &SqlitePool) -> anyhow::Result<()> {
 
 /// The registered students, in order of name.
 pub async fn students(db: &SqlitePool) -> sqlx::Result<Vec<Student>> {
-    sqlx::query_as("SELECT id, name FROM students ORDER BY name, id")
+    sqlx::query_as("SELECT id, name, hand FROM students ORDER BY name, id")
         .fetch_all(db)
         .await
 }
@@ -86,7 +120,7 @@ pub async fn find_student(db: &SqlitePool, id: &str) -> sqlx::Result<Option<Stud
     if id == GUEST_ID {
         return Ok(Some(Student::guest()));
     }
-    sqlx::query_as("SELECT id, name FROM students WHERE id = ?")
+    sqlx::query_as("SELECT id, name, hand FROM students WHERE id = ?")
         .bind(id)
         .fetch_optional(db)
         .await
@@ -137,6 +171,21 @@ pub async fn set_birth_month(
         .execute(db)
         .await
         .context("setting birth month")?
+        .rows_affected();
+    if updated == 0 {
+        bail!("there is no student with the id `{id}`");
+    }
+    Ok(())
+}
+
+/// Records the hand a student writes with, which puts the number pad on that side.
+pub async fn set_hand(db: &SqlitePool, id: &str, hand: Hand) -> anyhow::Result<()> {
+    let updated = sqlx::query("UPDATE students SET hand = ? WHERE id = ?")
+        .bind(hand)
+        .bind(id)
+        .execute(db)
+        .await
+        .context("setting hand")?
         .rows_affected();
     if updated == 0 {
         bail!("there is no student with the id `{id}`");
@@ -789,9 +838,15 @@ mod tests {
         let erin = Student {
             id: "erin".to_string(),
             name: "Erin".to_string(),
+            hand: Hand::Right,
         };
         assert_eq!(find_student(&db, "erin").await.unwrap(), Some(erin.clone()));
         assert_eq!(find_student(&db, "nobody").await.unwrap(), None);
+        // Students write with their right hand unless set otherwise.
+        set_hand(&db, "orion", Hand::Left).await.unwrap();
+        let orion = find_student(&db, "orion").await.unwrap().unwrap();
+        assert_eq!(orion.hand, Hand::Left);
+        assert!(set_hand(&db, "nobody", Hand::Left).await.is_err());
         let names: Vec<String> = students(&db)
             .await
             .unwrap()

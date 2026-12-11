@@ -40,13 +40,19 @@ cargo run --bin math-trainer -- add-student erin Erin --born 2018-09
 ```
 
 The birth year and month set the speed goal the student starts with; leave them out if they are not known.
+Add `--hand left` for a left-handed student, which puts the number pad on the left on touch screens held sideways; to change it later, use `set-hand`:
+
+```
+cargo run --bin math-trainer -- set-hand orion left
+```
+
 To set them for a student added without them, use `set-birth-month`:
 
 ```
 cargo run --bin math-trainer -- set-birth-month erin 2018-09
 ```
 
-To start over with a fresh database holding the test students, stop the server and run:
+To start over with a fresh database holding the test students, Orion among them left-handed, stop the server and run:
 
 ```
 scripts/db-reset.sh

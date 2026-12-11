@@ -29,7 +29,7 @@ use serde_json::json;
 use sqlx::SqlitePool;
 
 use db::Student;
-pub use db::{add_student, open as open_database, set_birth_month};
+pub use db::{Hand, add_student, open as open_database, set_birth_month, set_hand};
 pub use simulate::{HardFact, Practice, Simulated, simulate_exercise};
 
 /// Name of the cookie that identifies the current student.
@@ -1661,6 +1661,12 @@ fn find_exercise(slug: &str) -> Option<&'static Exercise> {
 }
 
 impl Exercise {
+    /// Whether the exercise's answers can have a decimal point, which enables the number
+    /// pad's decimal point. No exercise asks for decimals yet.
+    fn uses_decimals(&self) -> bool {
+        false
+    }
+
     fn crumb(&self) -> Crumb {
         Crumb {
             name: self.name,
@@ -1832,20 +1838,14 @@ async fn exercise(
     // only restarts when the question number differs from the one being timed.
     let on_question = "$question !== $_timedQuestion \
         && ($_timedQuestion = $question, $askedAt = performance.now())";
-    // Every key press is sent to the server, except while a request is in flight,
-    // which covers the time a correct answer, a wrong key or a failed question's answer
-    // is shown, and once the question is failed or the exercise is complete. The URL is
-    // relative to this page.
-    let on_keydown = format!(
-        "$finished || $sending || $failed || @post('{}/key', {{payload: {{\
-        session: $session, question: $question, op: $op, x: $x, y: $y, answer: $answer, \
-        mistake: $mistake, errors: $errors, gold: $gold, \
-        elapsed: performance.now() - $askedAt, \
-        key: evt.key, code: evt.code, \
+    // Every key press is sent to the server, as `send_key` allows.
+    let on_keydown = send_key(
+        exercise.slug,
+        "key: evt.key, code: evt.code, \
         shift: evt.shiftKey, ctrl: evt.ctrlKey, alt: evt.altKey, meta: evt.metaKey, \
-        repeat: evt.repeat}}}})",
-        exercise.slug
+        repeat: evt.repeat",
     );
+    let hand = student.hand;
     // One level below the service root.
     let root = "../";
     Ok(page(
@@ -1874,50 +1874,57 @@ async fn exercise(
                 {}
             }),
             status: Some(html! {
+                // The compact nav bar leaves out the label and the last award.
                 span."gold-earned" {
-                    "Earned: " span."gold-earned-value" data-text="$gold" { "0" } " gold"
+                    span."gold-earned-label" { "Earned: " }
+                    span."gold-earned-value" data-text="$gold" { "0" } " gold"
                     " " span."last-award" data-text="$lastAward" {}
                 }
             }),
         },
         html! {
-            div."card" data-show="!$finished" "data-class:failed"="$failed" {
-                p."question-number" { "Question " span data-text="$question" { "1" } }
-                // Written vertically, like a sum on paper: x, then + and y, a bar, the answer,
-                // with the digits lined up in tens and ones columns. The tens column is
-                // empty, and takes no space, for single-digit questions.
-                div."question" {
-                    @for (place, column) in PLACES {
-                        span.x.(column) data-text=(place_digit_expression("x", place)) {
-                            (place_digit(x, place))
+            // The question with the number pad, below it in portrait and on the side of
+            // the student's writing hand in landscape.
+            div."practice".(pad_side_class(hand)) {
+                div."card" data-show="!$finished" "data-class:failed"="$failed" {
+                    p."question-number" { "Question " span data-text="$question" { "1" } }
+                    // Written vertically, like a sum on paper: x, then + and y, a bar, the
+                    // answer, with the digits lined up in tens and ones columns. The tens
+                    // column is empty, and takes no space, for single-digit questions.
+                    div."question" {
+                        @for (place, column) in PLACES {
+                            span.x.(column) data-text=(place_digit_expression("x", place)) {
+                                (place_digit(x, place))
+                            }
+                        }
+                        span."op" data-text=(Op::symbol_expression()) { (op.symbol()) }
+                        @for (place, column) in PLACES {
+                            span.y.(column) data-text=(place_digit_expression("y", place)) {
+                                (place_digit(y, place))
+                            }
+                        }
+                        span."bar" {}
+                        // One box per answer digit. The box typed first starts out active.
+                        @for (place, column) in PLACES {
+                            @let place = place as usize;
+                            span."answer".(column)
+                                .active[typing_index(op.left_to_right(), digits, place) == Some(0)]
+                                style=[(digits <= place).then_some("display: none")]
+                                data-show=[(place > 0).then(|| format!("$digits > {place}"))]
+                                data-text=(answer_box_text(place))
+                                "data-class:wrong"=(answer_box_wrong(place))
+                                "data-class:active"=(answer_box_active(place))
+                            {}
                         }
                     }
-                    span."op" data-text=(Op::symbol_expression()) { (op.symbol()) }
-                    @for (place, column) in PLACES {
-                        span.y.(column) data-text=(place_digit_expression("y", place)) {
-                            (place_digit(y, place))
-                        }
-                    }
-                    span."bar" {}
-                    // One box per answer digit. The box typed first starts out active.
-                    @for (place, column) in PLACES {
-                        @let place = place as usize;
-                        span."answer".(column)
-                            .active[typing_index(op.left_to_right(), digits, place) == Some(0)]
-                            style=[(digits <= place).then_some("display: none")]
-                            data-show=[(place > 0).then(|| format!("$digits > {place}"))]
-                            data-text=(answer_box_text(place))
-                            "data-class:wrong"=(answer_box_wrong(place))
-                            "data-class:active"=(answer_box_active(place))
-                        {}
-                    }
+                    progress."exercise-progress"
+                        max=(EXERCISE_QUESTIONS)
+                        value="0"
+                        "data-attr:value"="$answered"
+                        aria-label="Exercise progress"
+                    {}
                 }
-                progress."exercise-progress"
-                    max=(EXERCISE_QUESTIONS)
-                    value="0"
-                    "data-attr:value"="$answered"
-                    aria-label="Exercise progress"
-                {}
+                (number_pad(exercise.slug, exercise.uses_decimals()))
             }
             // Hidden until Datastar shows it, once the exercise is complete.
             div."card"."complete" style="display: none" data-show="$finished" {
@@ -1940,6 +1947,64 @@ async fn exercise(
         },
     )
     .into_response())
+}
+
+/// The Datastar expression that sends a key press to the server for the exercise with
+/// `slug`, from `key_fields`, the JavaScript object fields describing the key. Keys are
+/// not sent while a request is in flight, which covers the time a correct answer, a wrong
+/// key or a failed question's answer is shown, nor once the question is failed or the
+/// exercise is complete. The URL is relative to the exercise page.
+fn send_key(slug: &str, key_fields: &str) -> String {
+    format!(
+        "$finished || $sending || $failed || @post('{slug}/key', {{payload: {{\
+        session: $session, question: $question, op: $op, x: $x, y: $y, answer: $answer, \
+        mistake: $mistake, errors: $errors, gold: $gold, \
+        elapsed: performance.now() - $askedAt, {key_fields}}}}})"
+    )
+}
+
+/// The class that puts the number pad on the side of a student's writing hand in
+/// landscape.
+fn pad_side_class(hand: db::Hand) -> &'static str {
+    match hand {
+        db::Hand::Left => "pad-left",
+        db::Hand::Right => "pad-right",
+    }
+}
+
+/// Buttons for typing the digits of an answer by touch, laid out like a keyboard's number
+/// pad: 7, 8 and 9 on top, then 0, two columns wide, and a decimal point along the bottom.
+/// The decimal point is disabled unless `decimals` is set. Shown on devices with a touch
+/// screen. A key is sent as soon as its button is touched, not when the finger lifts, so
+/// touch answers are timed as fairly as typed ones; a key sent from the pad is the same as
+/// the key typed on a keyboard. A touched button lights up for a moment as feedback.
+fn number_pad(slug: &str, decimals: bool) -> Markup {
+    let press = |key: char, code: &str| {
+        format!(
+            "el.classList.add('pressed'); \
+            setTimeout(() => el.classList.remove('pressed'), 100); {}",
+            send_key(
+                slug,
+                &format!(
+                    "key: '{key}', code: '{code}', shift: false, \
+                    ctrl: false, alt: false, meta: false, repeat: false"
+                ),
+            )
+        )
+    };
+    html! {
+        div."number-pad" role="group" aria-label="Number pad" data-show="!$finished" {
+            @for digit in ['7', '8', '9', '4', '5', '6', '1', '2', '3', '0'] {
+                // Never focused, so a keyboard's keys still go to the question.
+                button."zero"[digit == '0'] type="button" tabindex="-1"
+                    "data-on:pointerdown__prevent"=(press(digit, &format!("Digit{digit}")))
+                { (digit) }
+            }
+            button type="button" tabindex="-1" aria-label="Decimal point" disabled[!decimals]
+                "data-on:pointerdown__prevent"=(press('.', "Period"))
+            { "." }
+        }
+    }
 }
 
 /// Id of the element on the exercise page that a recorded exercise's summary replaces once
@@ -2496,12 +2561,80 @@ fn rewards_view(rewards: Rewards) -> Markup {
                 span."visually-hidden" { (heat_label) }
             }
         }
-        span."gold-balance" title="Gold" {
+        // Live during an exercise, where the compact nav bar leaves it out.
+        span."gold-balance".live[live] title="Gold" {
             span."coin" aria-hidden="true" {}
             span."visually-hidden" { "Gold: " }
             span."gold-value" data-text=[live.then(|| format!("{gold} + $gold"))] {
                 (gold)
             }
+        }
+    }
+}
+
+/// The breadcrumbs in the nav bar, from the home page, shown as a house, down to the
+/// current page, whose name is cut short with an ellipsis when it is long. In the compact
+/// nav bar, the levels between the home page and the current page are folded into a `…`
+/// button, which opens a menu of them; it closes on a click outside it or on Escape.
+fn crumbs_view(root: &str, crumbs: &[Crumb]) -> Markup {
+    let last = crumbs.len().saturating_sub(1);
+    let middle = crumbs.get(1..last).unwrap_or_default();
+    html! {
+        ol."crumbs" {
+            @for (i, crumb) in crumbs.iter().enumerate() {
+                li.crumb-middle[i > 0 && i < last].crumb-current[i == last && i > 0] {
+                    @if i > 0 { span."separator" aria-hidden="true" { ">" } }
+                    @let name = html! {
+                        @if i == 0 {
+                            (house_icon())
+                            span."visually-hidden" { (crumb.name) }
+                        } @else {
+                            (crumb.name)
+                        }
+                    };
+                    @if i == last {
+                        span."crumb-name" aria-current="page" title=(crumb.name) { (name) }
+                    } @else {
+                        a."crumb-name" href={ (root) (crumb.path) } title=(crumb.name) {
+                            (name)
+                        }
+                    }
+                }
+                @if i == 0 && !middle.is_empty() {
+                    li."crumb-more" {
+                        span."separator" aria-hidden="true" { ">" }
+                        div."crumb-menu"
+                            data-signals=r#"{"_crumbsOpen": false}"#
+                            "data-on:click__window"="el.contains(evt.target) || ($_crumbsOpen = false)"
+                            "data-on:keydown__window"="evt.key === 'Escape' && ($_crumbsOpen = false)"
+                        {
+                            button."crumb-more-button" type="button" aria-haspopup="menu"
+                                aria-expanded="false" aria-label="More levels"
+                                "data-attr:aria-expanded"="String($_crumbsOpen)"
+                                "data-on:click"="$_crumbsOpen = !$_crumbsOpen"
+                            { "…" }
+                            // Hidden until Datastar shows it, so it never flashes open while
+                            // loading.
+                            div."menu" role="menu" style="display: none" data-show="$_crumbsOpen" {
+                                @for crumb in middle {
+                                    a role="menuitem" href={ (root) (crumb.path) } { (crumb.name) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A house, standing for the home page in the breadcrumbs.
+fn house_icon() -> Markup {
+    html! {
+        svg."house" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" {
+            path d="M3 11 12 3l9 8M5.5 9v12h5v-6h3v6h5V9"
+                fill="none" stroke="currentColor" stroke-width="2"
+                stroke-linecap="round" stroke-linejoin="round" {}
         }
     }
 }
@@ -2549,18 +2682,7 @@ fn page(layout: Layout, body: Markup) -> Markup {
             body {
                 @if let Some(state) = layout.state { (state) }
                 nav."navbar" {
-                    ol."crumbs" {
-                        @for (i, crumb) in layout.crumbs.iter().enumerate() {
-                            li {
-                                @if i > 0 { span."separator" aria-hidden="true" { ">" } }
-                                @if i + 1 == layout.crumbs.len() {
-                                    span aria-current="page" { (crumb.name) }
-                                } @else {
-                                    a href={ (root) (crumb.path) } { (crumb.name) }
-                                }
-                            }
-                        }
-                    }
+                    (crumbs_view(root, &layout.crumbs))
                     div."nav-status" {
                         @if let Some(status) = layout.status { (status) }
                     }
@@ -3638,5 +3760,100 @@ mod tests {
             );
             assert!(period.contains("<td>15000</td>"), "{period}");
         }
+    }
+
+    async fn exercise_page(db: &SqlitePool, student_id: &str) -> String {
+        let response = super::exercise(
+            State(db.clone()),
+            signed_in(student_id),
+            Path("mul-times-7".to_string()),
+        )
+        .await
+        .unwrap_or_else(|err| panic!("{:#}", err.0));
+        read_body(response).await
+    }
+
+    #[tokio::test]
+    async fn answers_can_be_typed_on_a_number_pad() {
+        let db = db::open_in_memory().await.unwrap();
+        let page = exercise_page(&db, db::GUEST_ID).await;
+        let pad = page
+            .split(r#"class="number-pad""#)
+            .nth(1)
+            .expect("a number pad");
+        let pad = pad.split("</div>").next().unwrap();
+        // Every digit, each sent as the same key typed on a keyboard.
+        assert_eq!(pad.matches("<button").count(), 11, "{pad}");
+        // Laid out like a keyboard's number pad, with 7, 8 and 9 on top.
+        let order: Vec<&str> = pad
+            .split("</button>")
+            .filter_map(|button| button.rsplit('>').next())
+            .filter(|label| !label.is_empty())
+            .collect();
+        assert_eq!(
+            order,
+            ["7", "8", "9", "4", "5", "6", "1", "2", "3", "0", "."]
+        );
+        // No exercise uses decimals, so the decimal point is disabled.
+        assert!(
+            pad.contains(r#"aria-label="Decimal point" disabled"#),
+            "{pad}"
+        );
+        for digit in 0..=9 {
+            assert!(pad.contains(&format!(">{digit}</button>")), "{pad}");
+            assert!(
+                pad.contains(&format!("key: '{digit}', code: 'Digit{digit}'")),
+                "{pad}"
+            );
+        }
+        assert!(pad.contains("@post('mul-times-7/key'"), "{pad}");
+    }
+
+    #[tokio::test]
+    async fn the_number_pad_goes_on_the_side_of_the_writing_hand() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        db::add_student(&db, "orion", "Orion").await.unwrap();
+        db::set_hand(&db, "orion", db::Hand::Left).await.unwrap();
+        let page = exercise_page(&db, "erin").await;
+        assert!(page.contains(r#"class="practice pad-right""#), "{page}");
+        let page = exercise_page(&db, "orion").await;
+        assert!(page.contains(r#"class="practice pad-left""#), "{page}");
+        let page = exercise_page(&db, db::GUEST_ID).await;
+        assert!(page.contains(r#"class="practice pad-right""#), "{page}");
+    }
+
+    #[test]
+    fn breadcrumbs_fold_their_middle_levels_into_a_menu() {
+        let exercise = find_exercise("mul-times-7").unwrap();
+        let crumbs = [HOME, SKILLS, exercise.skill.crumb(), exercise.crumb()];
+        let nav = crumbs_view("../", &crumbs).into_string();
+        // Home is a house, named for screen readers.
+        assert!(nav.contains(r#"<svg class="house""#), "{nav}");
+        assert!(
+            nav.contains(r#"<span class="visually-hidden">Home</span>"#),
+            "{nav}"
+        );
+        // The levels between, shown in the full bar and listed in the `…` menu.
+        assert_eq!(
+            nav.matches(r#"<li class="crumb-middle">"#).count(),
+            2,
+            "{nav}"
+        );
+        let menu = nav.split(r#"class="crumb-more""#).nth(1).expect("a menu");
+        assert!(menu.contains(r#"href="../skills""#), "{menu}");
+        assert!(
+            menu.contains(r#"href="../skills/multiplication""#),
+            "{menu}"
+        );
+        // The current page, whose full name shows when it is cut short.
+        assert!(
+            nav.contains(r#"aria-current="page" title="Multiplication: times 7""#),
+            "{nav}"
+        );
+
+        // With no levels between, there is no menu.
+        let nav = crumbs_view("./", &[HOME, SKILLS]).into_string();
+        assert!(!nav.contains("crumb-more"), "{nav}");
     }
 }

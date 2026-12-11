@@ -16,7 +16,10 @@ CREATE TABLE students (
     -- The month a student was born, which sets the speed goal they start with. Both are
     -- empty when the birth month is not known.
     birth_year INTEGER CHECK (birth_year BETWEEN 1900 AND 9999),
-    birth_month INTEGER CHECK (birth_month BETWEEN 1 AND 12)
+    birth_month INTEGER CHECK (birth_month BETWEEN 1 AND 12),
+    -- The hand a student writes with. In landscape, the number pad for answering by
+    -- touch goes on that side of the question.
+    hand TEXT NOT NULL DEFAULT 'right' CHECK (hand IN ('left', 'right'))
 ) STRICT;
 
 -- One visit to an exercise page, from loading it until the last answer given on it.
