@@ -49,7 +49,7 @@ pub fn bars(name: &str, points: &[Point], unit: &str) -> Markup {
     let width = frame.slot() * 0.7;
     html! {
         svg."chart" viewBox=(format!("0 0 {WIDTH} {HEIGHT}")) role="img" aria-label=(name) {
-            (frame.axes(&ticks, points, |value| value.to_string()))
+            (frame.axes(&ticks, points, number))
             @for (i, point) in points.iter().enumerate() {
                 @if let Some(value) = point.value {
                     @let y = frame.y(value);
@@ -84,7 +84,7 @@ pub fn percent_line(name: &str, points: &[Point]) -> Markup {
         name,
         points,
         &frame,
-        |value| format!("{value}%"),
+        |value| format!("{}%", number(value)),
         |value| format!("{value:.0}%"),
     )
 }
@@ -107,7 +107,7 @@ pub fn rate_line(name: &str, points: &[Point], unit: &str) -> Markup {
         name,
         points,
         &frame,
-        |value| value.to_string(),
+        number,
         |value| format!("{value:.2} {unit}"),
     )
 }
@@ -209,12 +209,32 @@ fn nice_ceiling(value: f64) -> f64 {
     if value <= 0.0 {
         return 1.0;
     }
-    let power = 10f64.powf(value.log10().floor());
+    let exponent = value.log10().floor() as i32;
+    // Below 1, divide by a power of ten rather than multiply by a fraction of one, which
+    // has no exact float: 6 / 10 is 0.6, where 6 × 0.1 is 0.6000000000000001.
+    let scale = |step: f64| {
+        if exponent < 0 {
+            step / 10f64.powi(-exponent)
+        } else {
+            step * 10f64.powi(exponent)
+        }
+    };
     [1.0, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0]
         .into_iter()
-        .map(|step| step * power)
+        .map(scale)
         .find(|&top| top >= value)
-        .unwrap_or(10.0 * power)
+        .unwrap_or(scale(10.0))
+}
+
+/// A scale value as labeled, to at most 6 decimal places without trailing zeros, so float
+/// error such as 0.30000000000000004 reads as 0.3.
+fn number(value: f64) -> String {
+    let text = format!("{value:.6}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    match text {
+        "-0" => "0".to_string(),
+        _ => text.to_string(),
+    }
 }
 
 /// A coordinate to one decimal place, which is plenty for the chart's size and keeps the
@@ -249,6 +269,20 @@ mod tests {
         assert_eq!(nice_ceiling(563.0), 600.0);
         assert_eq!(nice_ceiling(900.0), 1000.0);
         assert_eq!(nice_ceiling(420.0), 500.0);
+        assert_eq!(nice_ceiling(0.55), 0.6);
+        assert_eq!(nice_ceiling(0.07), 0.08);
+    }
+
+    #[test]
+    fn scale_labels_hide_float_error() {
+        assert_eq!(number(0.1 + 0.2), "0.3");
+        assert_eq!(number(6.0 * 0.1), "0.6");
+        assert_eq!(number(250.0), "250");
+        assert_eq!(number(1.25), "1.25");
+        assert_eq!(number(0.0), "0");
+        // The middle of a scale up to 0.6.
+        let chart = rate_line("Speed", &points(&[Some(0.55)]), "digits per second").0;
+        assert!(chart.contains(">0.6</text>") && chart.contains(">0.3</text>"), "{chart}");
     }
 
     #[test]
