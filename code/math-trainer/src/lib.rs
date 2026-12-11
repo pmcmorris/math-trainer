@@ -4,6 +4,7 @@ mod db;
 mod gold;
 mod mastery;
 mod simulate;
+mod store;
 
 use std::borrow::Cow;
 use std::convert::Infallible;
@@ -12,7 +13,7 @@ use std::time::Duration;
 
 use axum::{
     Form, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{StatusCode, header},
     response::{IntoResponse, Redirect, Response, Sse, sse::Event},
     routing::{get, post},
@@ -58,6 +59,7 @@ pub fn router(db: SqlitePool) -> Router {
         .route("/profile", get(profile))
         .route("/sign-out", post(sign_out))
         .route("/skills", get(skills))
+        .route("/store", get(store_page).post(buy))
         .route("/skills/{slug}", get(skill))
         .route("/exercises/{slug}", get(exercise))
         .route("/exercises/{slug}/key", post(exercise_key))
@@ -134,6 +136,10 @@ async fn welcome(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Markup,
                 @if let Some(student) = &student {
                     p { "Welcome back, " (student.name) "!" }
                     p { a href="skills" { "Practice a skill" } }
+                    // The guest has no gold to spend.
+                    @if student.id != db::GUEST_ID {
+                        p { a href="store" { "Visit the store" } }
+                    }
                     @match &stats {
                         Some(stats) => (stats_view(stats)),
                         None => p."note" { "Practice as a guest isn't recorded." },
@@ -177,6 +183,8 @@ struct Period {
     advice: advice::Advice,
     /// Practice on each day, newest first, for periods longer than a day.
     days: Option<Vec<db::DayTotals>>,
+    /// Items bought in the store, newest first.
+    purchases: Vec<db::Purchase>,
 }
 
 impl Period {
@@ -192,6 +200,7 @@ impl Period {
             stats: db::student_stats(db, student_id, since).await?,
             advice: advice::advise(db::fact_totals(db, student_id, since).await?),
             days,
+            purchases: db::purchases(db, student_id, since).await?,
         })
     }
 }
@@ -326,9 +335,9 @@ fn stats_view(periods: &Periods) -> Markup {
 /// facts to practice and a row for each exercise practiced. Periods longer than a day also
 /// have charts of each day, with buttons to show either the charts or the tables. A
 /// period without practice shows `empty` instead.
+/// Items bought in the period follow, whether or not there was practice in it.
 fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
     let stats = &period.stats;
-    let totals = &stats.totals;
     // Exercises in the order they are listed, then any no longer offered.
     let mut exercises: Vec<(&str, &db::AnswerTotals)> = stats
         .exercises
@@ -411,6 +420,16 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
         }
     };
     html! {
+        (period_content(period, count, empty, tables))
+        (purchases_view(&period.purchases))
+    }
+}
+
+/// A period's tiles, then its charts and `tables`, or `empty` without practice.
+fn period_content(period: &Period, count: (&str, i64), empty: &str, tables: Markup) -> Markup {
+    let stats = &period.stats;
+    let totals = &stats.totals;
+    html! {
         @if totals.questions == 0 {
             p."note" { (empty) }
         } @else {
@@ -436,6 +455,39 @@ fn period_view(period: &Period, count: (&str, i64), empty: &str) -> Markup {
                     }
                 }
                 None => (tables),
+            }
+        }
+    }
+}
+
+/// The items bought in a period, with their dates and prices; nothing if none were.
+fn purchases_view(purchases: &[db::Purchase]) -> Markup {
+    html! {
+        @if !purchases.is_empty() {
+            section."purchases" {
+                h2."period-heading" { "Purchases" }
+                div."wide" {
+                    table."exercise-stats" {
+                        thead {
+                            tr {
+                                th scope="col" { "Date" }
+                                th scope="col" { "Item" }
+                                th scope="col" { "Cost" }
+                            }
+                        }
+                        tbody {
+                            @for purchase in purchases {
+                                tr {
+                                    th scope="row" {
+                                        (date_label(&purchase.date, purchase.weekday))
+                                    }
+                                    td."item-name" { (purchase.item_name) }
+                                    td { (purchase.price) }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -527,23 +579,33 @@ fn daily_charts(days: &[db::DayTotals]) -> Markup {
 /// A day's weekday, month and day of the month, such as `Mon`, `Dec` and 7, if its date
 /// can be read.
 fn day_parts(day: &db::DayTotals) -> Option<(&'static str, &'static str, u32)> {
+    date_parts(&day.date, day.weekday)
+}
+
+/// The weekday, month and day of the month of a `YYYY-MM-DD` date on `weekday`, from 0
+/// for Sunday, such as `Mon`, `Dec` and 7, if it can be read.
+fn date_parts(date: &str, weekday: i64) -> Option<(&'static str, &'static str, u32)> {
     const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let weekday = WEEKDAYS.get(usize::try_from(day.weekday).ok()?)?;
-    // The date is `YYYY-MM-DD`.
-    let month: usize = day.date.get(5..7)?.parse().ok()?;
+    let weekday = WEEKDAYS.get(usize::try_from(weekday).ok()?)?;
+    let month: usize = date.get(5..7)?.parse().ok()?;
     let month = MONTHS.get(month.checked_sub(1)?)?;
-    let day_of_month = day.date.get(8..10)?.parse().ok()?;
+    let day_of_month = date.get(8..10)?.parse().ok()?;
     Some((weekday, month, day_of_month))
 }
 
 /// A day's date as shown, such as `Mon, Dec 7`.
 fn day_label(day: &db::DayTotals) -> String {
-    match day_parts(day) {
+    date_label(&day.date, day.weekday)
+}
+
+/// A `YYYY-MM-DD` date on `weekday`, from 0 for Sunday, as shown, such as `Mon, Dec 7`.
+fn date_label(date: &str, weekday: i64) -> String {
+    match date_parts(date, weekday) {
         Some((weekday, month, day_of_month)) => format!("{weekday}, {month} {day_of_month}"),
-        None => day.date.clone(),
+        None => date.to_string(),
     }
 }
 
@@ -647,6 +709,108 @@ async fn profile(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Respons
             }
         },
     )
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct StoreQuery {
+    /// The slug of the item just bought, to confirm the purchase.
+    bought: Option<String>,
+}
+
+/// Store page, where a registered student spends their gold: each item for sale with its
+/// price and a button to buy it, disabled when their balance does not cover it. The
+/// guest has no gold, so is sent to the welcome page.
+async fn store_page(
+    State(db): State<SqlitePool>,
+    jar: CookieJar,
+    Query(query): Query<StoreQuery>,
+) -> Result<Response, AppError> {
+    let Some(student) = current_student(&db, &jar).await? else {
+        return Ok(Redirect::to("./").into_response());
+    };
+    let Some(rewards) = rewards(&db, &student).await? else {
+        return Ok(Redirect::to("./").into_response());
+    };
+    let bought = query.bought.as_deref().and_then(store::find);
+    Ok(page(
+        Layout {
+            root: "./",
+            title: "Store",
+            crumbs: vec![HOME, STORE],
+            student: Some(student),
+            rewards: Some(rewards),
+            ..Layout::default()
+        },
+        html! {
+            div."store" {
+                h1 { "Store" }
+                @if let Some(item) = bought {
+                    p."purchased" role="status" { "You bought " (item.name) "." }
+                }
+                form method="post" action="store" {
+                    ul."store-items" {
+                        @for item in store::ITEMS {
+                            @let short = item.price - rewards.gold;
+                            li."store-item" {
+                                span."item-name" { (item.name) }
+                                span."gold-balance" {
+                                    span."coin" aria-hidden="true" {}
+                                    (item.price)
+                                    span."visually-hidden" { " gold" }
+                                }
+                                button type="submit" name="item" value=(item.slug)
+                                    disabled[short > 0]
+                                { "Buy" }
+                                @if short > 0 {
+                                    span."note"."item-short" { (short) " more gold needed" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    )
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct Buy {
+    item: String,
+}
+
+/// Buys an item for the current student, if their balance covers it, and returns to the
+/// store, which confirms the purchase.
+async fn buy(
+    State(db): State<SqlitePool>,
+    jar: CookieJar,
+    Form(form): Form<Buy>,
+) -> Result<Response, AppError> {
+    let Some(student) = current_student(&db, &jar).await? else {
+        return Ok(Redirect::to("./").into_response());
+    };
+    if student.id == db::GUEST_ID {
+        return Ok(Redirect::to("./").into_response());
+    }
+    let Some(item) = store::find(&form.item) else {
+        return Ok((StatusCode::BAD_REQUEST, "unknown item").into_response());
+    };
+    let bought = db::buy(
+        &db,
+        &student.id,
+        item.slug,
+        item.name,
+        item.price,
+        db::now_ms(),
+    )
+    .await?;
+    // Relative to the store page, which has no trailing slash.
+    Ok(if bought {
+        Redirect::to(&format!("store?bought={}", item.slug))
+    } else {
+        Redirect::to("store")
+    }
     .into_response())
 }
 
@@ -2245,6 +2409,10 @@ const SKILLS: Crumb = Crumb {
     name: "Skills",
     path: Cow::Borrowed("skills"),
 };
+const STORE: Crumb = Crumb {
+    name: "Store",
+    path: Cow::Borrowed("store"),
+};
 
 /// What the shared layout needs to know about a page.
 #[derive(Default)]
@@ -3285,5 +3453,171 @@ mod tests {
         // Boxes past the answer's digits aren't shown and have no place in the order.
         assert_eq!(typing_index(true, 2, 2), None);
         assert_eq!(typing_index(false, 1, 1), None);
+    }
+
+    /// Gives a registered student at least `at_least` gold by simulating practice today.
+    async fn earn_gold(db: &SqlitePool, student_id: &str, at_least: i64) -> i64 {
+        let practice = Practice {
+            questions: Some(400),
+            days_ago: 0,
+            minutes_ago: 0,
+            mistake_rate: 0.0,
+            seconds_per_digit: 0.6,
+            slow_facts: Vec::new(),
+            missed_facts: Vec::new(),
+        };
+        let earned = simulate_exercise(db, student_id, Some("mul-times-7"), &practice)
+            .await
+            .unwrap()
+            .gold;
+        let earned = i64::from(earned);
+        assert!(earned >= at_least, "{earned} gold");
+        earned
+    }
+
+    async fn store(db: &SqlitePool, student_id: &str, bought: Option<&str>) -> Response {
+        let query = StoreQuery {
+            bought: bought.map(str::to_string),
+        };
+        store_page(State(db.clone()), signed_in(student_id), Query(query))
+            .await
+            .unwrap_or_else(|err| panic!("{:#}", err.0))
+    }
+
+    async fn buy_item(db: &SqlitePool, student_id: &str, item: &str) -> Response {
+        let form = Buy {
+            item: item.to_string(),
+        };
+        buy(State(db.clone()), signed_in(student_id), Form(form))
+            .await
+            .unwrap_or_else(|err| panic!("{:#}", err.0))
+    }
+
+    fn location(response: &Response) -> &str {
+        response.headers()[header::LOCATION].to_str().unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_store_is_for_registered_students_only() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let page = welcome(State(db.clone()), signed_in("erin"))
+            .await
+            .unwrap_or_else(|err| panic!("{:#}", err.0))
+            .into_string();
+        assert!(page.contains(r#"href="store""#), "{page}");
+
+        // The guest has no gold, so is not offered the store and cannot buy.
+        let page = welcome(State(db.clone()), signed_in(db::GUEST_ID))
+            .await
+            .unwrap_or_else(|err| panic!("{:#}", err.0))
+            .into_string();
+        assert!(!page.contains(r#"href="store""#), "{page}");
+        let response = store(&db, db::GUEST_ID, None).await;
+        assert_eq!(location(&response), "./");
+        let response = buy_item(&db, db::GUEST_ID, "screen-time-15").await;
+        assert_eq!(location(&response), "./");
+    }
+
+    #[tokio::test]
+    async fn items_the_balance_does_not_cover_cannot_be_bought() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let page = read_body(store(&db, "erin", None).await).await;
+        assert!(page.contains("Screen Time: 15 Minutes"), "{page}");
+        assert!(
+            page.contains(r#"name="item" value="screen-time-15" disabled>Buy</button>"#),
+            "{page}"
+        );
+        assert!(page.contains("15000 more gold needed"), "{page}");
+
+        // Buying anyway, as from a page loaded before gold was spent elsewhere, buys nothing.
+        let response = buy_item(&db, "erin", "screen-time-15").await;
+        assert_eq!(location(&response), "store");
+        assert_eq!(db::gold_balance(&db, "erin").await.unwrap(), 0);
+        assert!(db::purchases(&db, "erin", 0).await.unwrap().is_empty());
+
+        let response = buy_item(&db, "erin", "no-such-item").await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn buying_an_item_spends_its_price_and_records_the_purchase() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let earned = earn_gold(&db, "erin", 15000).await;
+        let page = read_body(store(&db, "erin", None).await).await;
+        assert!(
+            page.contains(r#"name="item" value="screen-time-15">Buy</button>"#),
+            "{page}"
+        );
+        assert!(!page.contains("more gold needed"), "{page}");
+
+        let response = buy_item(&db, "erin", "screen-time-15").await;
+        assert_eq!(location(&response), "store?bought=screen-time-15");
+        assert_eq!(db::gold_balance(&db, "erin").await.unwrap(), earned - 15000);
+        let purchases = db::purchases(&db, "erin", 0).await.unwrap();
+        assert_eq!(purchases.len(), 1);
+        assert_eq!(purchases[0].item_name, "Screen Time: 15 Minutes");
+        assert_eq!(purchases[0].price, 15000);
+
+        let page = read_body(store(&db, "erin", Some("screen-time-15")).await).await;
+        assert!(
+            page.contains("You bought Screen Time: 15 Minutes."),
+            "{page}"
+        );
+        assert!(
+            page.contains(&format!(
+                r#"<span class="gold-value">{}</span>"#,
+                earned - 15000
+            )),
+            "{page}"
+        );
+    }
+
+    #[tokio::test]
+    async fn gold_cannot_be_spent_twice() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let earned = earn_gold(&db, "erin", 15000).await;
+        let price = earned - 100;
+        let now = db::now_ms();
+        let buy = |price| db::buy(&db, "erin", "item", "Item", price, now);
+        assert!(buy(price).await.unwrap());
+        assert!(!buy(price).await.unwrap());
+        assert!(buy(100).await.unwrap());
+        assert_eq!(db::gold_balance(&db, "erin").await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn purchases_show_in_the_periods_they_were_made_in() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        earn_gold(&db, "erin", 15000).await;
+        let three_days_ago = db::now_ms() - 3 * 24 * 60 * 60 * 1000;
+        let item = store::find("screen-time-15").unwrap();
+        let (slug, name, price) = (item.slug, item.name, item.price);
+        assert!(
+            db::buy(&db, "erin", slug, name, price, three_days_ago)
+                .await
+                .unwrap()
+        );
+        let page = welcome(State(db.clone()), signed_in("erin"))
+            .await
+            .unwrap_or_else(|err| panic!("{:#}", err.0))
+            .into_string();
+        // The periods in order: today, the last 7 days and the last 60 days.
+        let periods: Vec<&str> = page.split(r#"<section class="period""#).skip(1).collect();
+        assert_eq!(periods.len(), 3, "{page}");
+        let (today, week, recent) = (periods[0], periods[1], periods[2]);
+        assert!(!today.contains("Purchases"), "{today}");
+        for period in [week, recent] {
+            assert!(period.contains("Purchases"), "{period}");
+            assert!(
+                period.contains(r#"<td class="item-name">Screen Time: 15 Minutes</td>"#),
+                "{period}"
+            );
+            assert!(period.contains("<td>15000</td>"), "{period}");
+        }
     }
 }

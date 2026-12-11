@@ -1,6 +1,6 @@
--- Initial schema: students, their practice sessions, and every answer and wrong key
--- they produce. Statistics such as accuracy, speed, practice time and gold balance are
--- derived from these rows rather than stored.
+-- Initial schema: students, their practice sessions, every answer and wrong key they
+-- produce, and what they buy in the store. Statistics such as accuracy, speed, practice
+-- time and gold balance are derived from these rows rather than stored.
 --
 -- Conventions:
 -- - Times are INTEGER Unix milliseconds (UTC).
@@ -85,3 +85,19 @@ CREATE TABLE wrong_keys (
 ) STRICT;
 
 CREATE INDEX wrong_keys_session_question ON wrong_keys (session_id, question_number);
+
+-- The purchase ledger: one item a student bought in the store with their gold. A
+-- student's gold balance is the gold earned over all their answers less the gold spent
+-- here. Items are defined in code, so each is referenced by slug; its name and price are
+-- kept as they were when bought, as a receipt.
+CREATE TABLE purchases (
+    id INTEGER PRIMARY KEY,
+    student_id TEXT NOT NULL REFERENCES students (id) ON DELETE CASCADE,
+    item_slug TEXT NOT NULL,
+    item_name TEXT NOT NULL,
+    -- Gold spent on the item.
+    price INTEGER NOT NULL CHECK (price > 0),
+    purchased_at INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX purchases_student_purchased ON purchases (student_id, purchased_at);

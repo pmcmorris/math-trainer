@@ -503,16 +503,88 @@ pub async fn days_since_practice(db: &SqlitePool, student_id: &str) -> sqlx::Res
     .await
 }
 
+/// SQL for a student's gold balance: the gold earned over all their answers, less the gold
+/// spent in the store. `$student` is the SQL naming the student's id.
+macro_rules! gold_balance_sql {
+    ($student:literal) => {
+        concat!(
+            "(SELECT COALESCE(SUM(a.gold), 0) \
+              FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
+              WHERE s.student_id = ",
+            $student,
+            ") - (SELECT COALESCE(SUM(p.price), 0) FROM purchases p WHERE p.student_id = ",
+            $student,
+            ")"
+        )
+    };
+}
+
 /// The gold a student has to spend: all the gold their answers have earned, over all
-/// time.
+/// time, less what they have spent in the store.
 pub async fn gold_balance(db: &SqlitePool, student_id: &str) -> sqlx::Result<i64> {
-    sqlx::query_scalar(
-        "SELECT COALESCE(SUM(a.gold), 0) \
-         FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
-         WHERE s.student_id = ?",
+    sqlx::query_scalar(concat!("SELECT ", gold_balance_sql!("?1")))
+        .bind(student_id)
+        .fetch_one(db)
+        .await
+}
+
+/// Records that a student bought an item for `price` gold at time `at`, in Unix
+/// milliseconds, if their balance covers it. Returns whether it was bought. The balance
+/// is checked in the same statement that records the purchase, so two purchases at once
+/// cannot spend the same gold.
+pub async fn buy(
+    db: &SqlitePool,
+    student_id: &str,
+    item_slug: &str,
+    item_name: &str,
+    price: i64,
+    at: i64,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(concat!(
+        "INSERT INTO purchases (student_id, item_slug, item_name, price, purchased_at) \
+         SELECT ?1, ?2, ?3, ?4, ?5 WHERE ",
+        gold_balance_sql!("?1"),
+        " >= ?4"
+    ))
+    .bind(student_id)
+    .bind(item_slug)
+    .bind(item_name)
+    .bind(price)
+    .bind(at)
+    .execute(db)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// An item a student bought in the store.
+#[derive(Debug, PartialEq, sqlx::FromRow)]
+pub struct Purchase {
+    /// The date it was bought, in the server's time zone, as `YYYY-MM-DD`.
+    pub date: String,
+    /// The day of the week it was bought, from 0 for Sunday to 6 for Saturday.
+    pub weekday: i64,
+    pub item_name: String,
+    pub price: i64,
+}
+
+/// The items a student bought at or after `since`, in Unix milliseconds, newest first.
+pub async fn purchases(
+    db: &SqlitePool,
+    student_id: &str,
+    since: i64,
+) -> sqlx::Result<Vec<Purchase>> {
+    sqlx::query_as(
+        "SELECT date(purchased_at / 1000, 'unixepoch', 'localtime') AS date, \
+             CAST(strftime('%w', purchased_at / 1000, 'unixepoch', 'localtime') AS INTEGER) \
+                 AS weekday, \
+             item_name, price \
+         FROM purchases \
+         WHERE student_id = ? AND purchased_at >= ? \
+         ORDER BY purchased_at DESC, id DESC",
     )
     .bind(student_id)
-    .fetch_one(db)
+    .bind(since)
+    .fetch_all(db)
     .await
 }
 

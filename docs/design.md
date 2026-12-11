@@ -30,7 +30,7 @@ The rules live in `code/math-trainer/src/gold.rs`, and the numbers below are mea
 ```
 base = 0.5
 per_digit = 25
-gold = floor(accuracy × speed × heat × difficulty × (base + per_digig × digits))
+gold = floor(accuracy × speed × heat × difficulty × (base + per_digit × digits))
 ```
 
 - Accuracy: 1 with no wrong keys, 0.8 with fewer wrong keys than the answer has digits, and 0 otherwise.
@@ -41,13 +41,29 @@ gold = floor(accuracy × speed × heat × difficulty × (base + per_digig × dig
 For example, a two-digit answer typed cleanly in 2.25 seconds, 1.125 seconds a digit, earns `floor(1 × 1.5 × 1 × 1 × 50.5)` = 75 gold.
 
 Earning gold plays a short sound of coins.
-A student's gold balance is all the gold they have earned, carried forward from day to day, and is shown in the nav bar just left of their name; during an exercise it rises as gold is earned.
-Gold is meant to be spent in a store on rewards, which is planned but not built yet, so for now the balance only grows.
+A student's gold balance is all the gold they have earned, less what they have spent in the store, carried forward from day to day.
+It is shown in the nav bar just left of their name; during an exercise it rises as gold is earned.
 Guest practice is not recorded, so the guest has no balance.
 
 The intent of the tuning is that a student working at their level will earn about 1000 gold per minute.
 A focused student working hard will earn more.
 A distracted student will earn less.
+
+### Store
+
+Students spend their gold in the store, reached from the welcome page.
+The guest has no gold, so is not offered the store.
+The items for sale live in `code/math-trainer/src/store.rs`:
+
+- Screen Time: 15 Minutes, for 15000 gold: 1000 gold a minute, so a minute of practice often earns about a minute of screen time.
+
+Each item shows its price and a Buy button.
+When the balance does not cover the price, the button is still shown but disabled, with how much more gold is needed.
+Buying an item takes its price from the balance and records the purchase in the student's purchase ledger, with the item's name and price as they were when bought.
+The balance is checked as the purchase is recorded, so the same gold is never spent twice.
+
+The welcome page lists the purchases made in each period, today, the last 7 days and the last 60 days, with their date, item and cost.
+The list is left out of a period without purchases.
 
 ### Heat
 

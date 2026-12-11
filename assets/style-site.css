@@ -271,7 +271,28 @@ main {
     .exercise-stats th,
     .exercise-stats td { padding-inline: 0.2rem; }
 }
+/* Items bought in a period: the item's name reads left to right like the date. */
+.purchases .exercise-stats th:nth-child(2),
+.purchases .exercise-stats td.item-name { text-align: left; white-space: normal; }
 .exercises h2 { text-align: center; }
+/* The store: each item for sale on a card, with its name, price and a button to buy it,
+   and below them how much more gold it needs when the balance does not cover it. */
+.store { text-align: center; }
+.store-items { width: min(28rem, 100%); margin: 1.5rem auto 0; }
+.store-item {
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    align-items: center;
+    gap: 0.5rem 1rem;
+    padding: 0.75rem 1rem;
+    text-align: left;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+}
+.store-item .item-name { font-size: 1.1rem; }
+.store-item .item-short { grid-column: 1 / -1; font-size: 0.85rem; }
+.purchased { color: var(--done); }
 /* A skill's button on the skills page: its name, then how many of its exercises are at
    the student's speed goal, as a count and a bar. */
 .choices .skill { display: flex; flex-direction: column; gap: 0.2rem; }
@@ -316,6 +337,8 @@ button,
 }
 button:hover,
 .button:hover { border-color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+button:disabled:hover { border-color: var(--border); }
 /* Text for screen readers only. */
 .visually-hidden {
     position: absolute;
