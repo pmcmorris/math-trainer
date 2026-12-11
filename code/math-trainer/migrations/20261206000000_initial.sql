@@ -17,8 +17,8 @@ CREATE TABLE students (
     -- empty when the birth month is not known.
     birth_year INTEGER CHECK (birth_year BETWEEN 1900 AND 9999),
     birth_month INTEGER CHECK (birth_month BETWEEN 1 AND 12),
-    -- The hand a student writes with. In landscape, the number pad for answering by
-    -- touch goes on that side of the question.
+    -- The hand a student writes with. When the number pad goes beside the question,
+    -- on short landscape screens, it goes on that side.
     hand TEXT NOT NULL DEFAULT 'right' CHECK (hand IN ('left', 'right'))
 ) STRICT;
 
