@@ -60,6 +60,7 @@ The items for sale live in `code/math-trainer/src/store.rs`:
 Each item shows its price and a Buy button.
 When the balance does not cover the price, the button is still shown but disabled, with how much more gold is needed.
 Buying an item takes its price from the balance and records the purchase in the student's purchase ledger, with the item's name and price as they were when bought.
+The store then confirms the purchase and plays the same sound of coins as earning gold.
 The balance is checked as the purchase is recorded, so the same gold is never spent twice.
 
 The welcome page lists the purchases made in each period, today, the last 7 days and the last 60 days, with their date, item and cost.

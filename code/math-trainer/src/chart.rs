@@ -103,13 +103,9 @@ pub fn rate_line(name: &str, points: &[Point], unit: &str) -> Markup {
         low: 0.0,
         high: nice_ceiling(most),
     };
-    line(
-        name,
-        points,
-        &frame,
-        number,
-        |value| format!("{value:.2} {unit}"),
-    )
+    line(name, points, &frame, number, |value| {
+        format!("{value:.2} {unit}")
+    })
 }
 
 /// A line through each day's value in `frame`, with a dot on each day, joining across
@@ -282,7 +278,10 @@ mod tests {
         assert_eq!(number(0.0), "0");
         // The middle of a scale up to 0.6.
         let chart = rate_line("Speed", &points(&[Some(0.55)]), "digits per second").0;
-        assert!(chart.contains(">0.6</text>") && chart.contains(">0.3</text>"), "{chart}");
+        assert!(
+            chart.contains(">0.6</text>") && chart.contains(">0.3</text>"),
+            "{chart}"
+        );
     }
 
     #[test]

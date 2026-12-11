@@ -747,20 +747,31 @@ async fn store_page(
                 h1 { "Store" }
                 @if let Some(item) = bought {
                     p."purchased" role="status" { "You bought " (item.name) "." }
+                    // The sound of coins being spent, as the purchase is confirmed.
+                    audio src="assets/audio/loot_coins.ogg" autoplay {}
                 }
-                form method="post" action="store" {
-                    ul."store-items" {
-                        @for item in store::ITEMS {
-                            @let short = item.price - rewards.gold;
-                            li."store-item" {
+                ul."store-items" {
+                    @for item in store::ITEMS {
+                        @let short = item.price - rewards.gold;
+                        // A form for each item, so the item is sent in a field: a disabled
+                        // button sends nothing, and the button is disabled once pressed.
+                        li {
+                            form."store-item" method="post" action="store" {
+                                input type="hidden" name="item" value=(item.slug);
                                 span."item-name" { (item.name) }
                                 span."gold-balance" {
                                     span."coin" aria-hidden="true" {}
                                     (item.price)
                                     span."visually-hidden" { " gold" }
                                 }
-                                button type="submit" name="item" value=(item.slug)
-                                    disabled[short > 0]
+                                // Once pressed, lights up for a moment and is disabled as the
+                                // purchase is made, and stays disabled while the store
+                                // reloads, so a second press cannot buy it again.
+                                button type="submit" disabled[short > 0]
+                                    "data-on:click__prevent"="el.disabled = true; \
+                                        el.classList.add('buying'); \
+                                        setTimeout(() => (el.classList.remove('buying'), \
+                                        el.form.submit()), 200)"
                                 { "Buy" }
                                 @if short > 0 {
                                     span."note"."item-short" { (short) " more gold needed" }
@@ -3526,7 +3537,8 @@ mod tests {
         let page = read_body(store(&db, "erin", None).await).await;
         assert!(page.contains("Screen Time: 15 Minutes"), "{page}");
         assert!(
-            page.contains(r#"name="item" value="screen-time-15" disabled>Buy</button>"#),
+            page.contains(r#"value="screen-time-15">"#)
+                && page.contains(r#"<button type="submit" disabled"#),
             "{page}"
         );
         assert!(page.contains("15000 more gold needed"), "{page}");
@@ -3548,10 +3560,13 @@ mod tests {
         let earned = earn_gold(&db, "erin", 15000).await;
         let page = read_body(store(&db, "erin", None).await).await;
         assert!(
-            page.contains(r#"name="item" value="screen-time-15">Buy</button>"#),
+            page.contains(r#"value="screen-time-15">"#)
+                && !page.contains(r#"<button type="submit" disabled"#),
             "{page}"
         );
         assert!(!page.contains("more gold needed"), "{page}");
+        // The coins sound only once something is bought.
+        assert!(!page.contains("<audio"), "{page}");
 
         let response = buy_item(&db, "erin", "screen-time-15").await;
         assert_eq!(location(&response), "store?bought=screen-time-15");
@@ -3564,6 +3579,10 @@ mod tests {
         let page = read_body(store(&db, "erin", Some("screen-time-15")).await).await;
         assert!(
             page.contains("You bought Screen Time: 15 Minutes."),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"<audio src="assets/audio/loot_coins.ogg" autoplay>"#),
             "{page}"
         );
         assert!(

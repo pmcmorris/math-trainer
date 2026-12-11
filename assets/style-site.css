@@ -292,6 +292,14 @@ main {
 }
 .store-item .item-name { font-size: 1.1rem; }
 .store-item .item-short { grid-column: 1 / -1; font-size: 0.85rem; }
+/* A Buy button just pressed: lit up as the purchase is made, though disabled. */
+.store-item button.buying,
+.store-item button.buying:hover {
+    color: var(--text);
+    background: hsl(214 70% 50%);
+    border-color: hsl(214 70% 50%);
+    opacity: 1;
+}
 .purchased { color: var(--done); }
 /* A skill's button on the skills page: its name, then how many of its exercises are at
    the student's speed goal, as a count and a bar. */
