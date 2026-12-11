@@ -19,7 +19,7 @@ pub struct Student {
 }
 
 /// The hand a student writes with, which decides which side of the question the number
-/// pad goes on in landscape.
+/// pad goes on when it goes beside the question, on short landscape screens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, sqlx::Type)]
 #[sqlx(rename_all = "lowercase")]
 pub enum Hand {

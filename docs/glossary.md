@@ -19,6 +19,6 @@ Any project specific terms should be clarified here.
 | Heat | Flame | A multiplier on the gold a student earns, starting at 1 each day and raised by events such as 12 minutes of practice; shown as a flame once above 1. See [Heat](design.md#heat) |
 | Store | | Where students spend gold on rewards, such as screen time; see [Store](design.md#store) |
 | Purchase | Ledger | An item a student bought in the store; their purchase ledger records each one with its date, name and cost |
-| Number pad | Pad | Buttons for typing answer digits by touch, below the question in portrait and on the side of the student's writing hand in landscape; see [Number Pad](design.md#number-pad) |
+| Number pad | Pad | Buttons for typing answer digits by touch or with a mouse, below the question where there is room and otherwise beside it, on the side of the student's writing hand; see [Number Pad](design.md#number-pad) |
 | Hand | Handedness | The hand a student writes with, left or right; a preference that puts the number pad on that side |
 | Failed question | Missed | A question that took more wrong keys than it allows; it earns no gold or practice time, and its correct answer is shown in green on a red card |

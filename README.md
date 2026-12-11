@@ -40,7 +40,7 @@ cargo run --bin math-trainer -- add-student erin Erin --born 2018-09
 ```
 
 The birth year and month set the speed goal the student starts with; leave them out if they are not known.
-Add `--hand left` for a left-handed student, which puts the number pad on the left on touch screens held sideways; to change it later, use `set-hand`:
+Add `--hand left` for a left-handed student, which puts the number pad on the left of the question on short landscape screens; to change it later, use `set-hand`:
 
 ```
 cargo run --bin math-trainer -- set-hand orion left

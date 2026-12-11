@@ -35,11 +35,12 @@ A failed question earns no gold and no practice time, and is recorded as an answ
 
 ### Number Pad
 
-On devices with a touch screen, a number pad lets students answer without a keyboard.
+A number pad beside the question lets students answer without a keyboard, by touch or with a mouse.
 It is laid out like a keyboard's number pad: 7, 8 and 9 on top, and along the bottom 0, two columns wide, and a decimal point, which is disabled unless the exercise uses decimals; none do yet.
-A digit tapped on the pad is the same as the digit typed on a keyboard, and is sent as soon as the button is touched rather than when the finger lifts, so answers by touch are timed as fairly as typed ones.
-A touched button lights up for a tenth of a second, so each tap is seen without the last digit staying lit for the next question.
-In portrait the pad goes below the question; in landscape it goes beside it, on the side of the hand the student writes with, so left-handed students have it on the left.
+A digit tapped on the pad is the same as the digit typed on a keyboard, and is sent as soon as the button is pressed rather than when it is released, so answers by touch or mouse are timed as fairly as typed ones.
+A pressed button lights up for a tenth of a second, so each tap is seen without the last digit staying lit for the next question.
+The pad goes below the question wherever there is room, so it stays put as questions change.
+On landscape screens too short for both, such as a phone on its side, it goes beside the question, on the side of the hand the student writes with, so left-handed students have it on the left.
 Students write with their right hand unless set otherwise; for now the hand is set with the `set-hand` command, until there is a preferences page for students to change it themselves.
 
 ## Gold

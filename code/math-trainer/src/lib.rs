@@ -1883,8 +1883,8 @@ async fn exercise(
             }),
         },
         html! {
-            // The question with the number pad, below it in portrait and on the side of
-            // the student's writing hand in landscape.
+            // The question with the number pad, below it where there is room, and otherwise
+            // beside it, on the side of the student's writing hand.
             div."practice".(pad_side_class(hand)) {
                 div."card" data-show="!$finished" "data-class:failed"="$failed" {
                     p."question-number" { "Question " span data-text="$question" { "1" } }
@@ -1963,8 +1963,8 @@ fn send_key(slug: &str, key_fields: &str) -> String {
     )
 }
 
-/// The class that puts the number pad on the side of a student's writing hand in
-/// landscape.
+/// The class that puts the number pad on the side of a student's writing hand, when it
+/// goes beside the question.
 fn pad_side_class(hand: db::Hand) -> &'static str {
     match hand {
         db::Hand::Left => "pad-left",
@@ -1974,10 +1974,10 @@ fn pad_side_class(hand: db::Hand) -> &'static str {
 
 /// Buttons for typing the digits of an answer by touch, laid out like a keyboard's number
 /// pad: 7, 8 and 9 on top, then 0, two columns wide, and a decimal point along the bottom.
-/// The decimal point is disabled unless `decimals` is set. Shown on devices with a touch
-/// screen. A key is sent as soon as its button is touched, not when the finger lifts, so
-/// touch answers are timed as fairly as typed ones; a key sent from the pad is the same as
-/// the key typed on a keyboard. A touched button lights up for a moment as feedback.
+/// The decimal point is disabled unless `decimals` is set. For answering by touch or with a
+/// mouse; a key is sent as soon as its button is pressed, not when it is released, so
+/// those answers are timed as fairly as typed ones, and is the same as the key typed on a
+/// keyboard. A pressed button lights up for a moment as feedback.
 fn number_pad(slug: &str, decimals: bool) -> Markup {
     let press = |key: char, code: &str| {
         format!(
