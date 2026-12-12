@@ -411,6 +411,10 @@ mod tests {
     fn no_advice_without_enough_answers() {
         let advice = advise(vec![totals("*", 7, 8, 2, 1, 2000.0)]);
         assert!(advice.slowest.is_empty() && advice.most_missed.is_empty());
-        assert!(Skill::ALL.iter().all(|&skill| advice.next_in(skill).is_none()));
+        assert!(
+            Skill::ALL
+                .iter()
+                .all(|&skill| advice.next_in(skill).is_none())
+        );
     }
 }

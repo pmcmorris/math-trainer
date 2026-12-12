@@ -31,8 +31,8 @@ use sqlx::SqlitePool;
 
 use db::Student;
 pub use db::{
-    Hand, add_student, award_gold, gold_balance, now_ms, open as open_database,
-    set_birth_month, set_hand,
+    Hand, add_student, award_gold, gold_balance, now_ms, open as open_database, set_birth_month,
+    set_hand,
 };
 pub use simulate::{HardFact, Practice, Simulated, simulate_exercise};
 
@@ -988,7 +988,10 @@ fn next_exercise(
     if let Some((exercise, facts)) = advice.next_in(skill) {
         return Some((exercise, format!("Work on {}", facts.join(", "))));
     }
-    if let Some(exercise) = skill.exercises().find(|exercise| progress.of(exercise).review_due) {
+    if let Some(exercise) = skill
+        .exercises()
+        .find(|exercise| progress.of(exercise).review_due)
+    {
         return Some((exercise, "Time to review".to_string()));
     }
     let exercise = skill
@@ -1089,7 +1092,11 @@ fn rate_pill(challenge: gold::Challenge) -> Markup {
 
 /// The class that styles a challenge's pill.
 fn rate_class(challenge: gold::Challenge) -> &'static str {
-    if challenge.is_bonus() { "bonus" } else { "reduced" }
+    if challenge.is_bonus() {
+        "bonus"
+    } else {
+        "reduced"
+    }
 }
 
 /// The student's speed goal on a skill's page, with a key to the marks on the exercise
@@ -2030,7 +2037,10 @@ async fn exercise(
     let challenge = if student.id == db::GUEST_ID {
         None
     } else {
-        Some(challenge(&student_progress(&db, &student.id).await?, exercise))
+        Some(challenge(
+            &student_progress(&db, &student.id).await?,
+            exercise,
+        ))
     };
     let weights = fact_weights(&db, &student.id).await?;
     let Question { op, x, y } = exercise.next_question(None, &weights);
@@ -2103,7 +2113,10 @@ async fn exercise(
             title: exercise.name,
             crumbs: vec![HOME, SKILLS, exercise.skill.crumb(), exercise.crumb()],
             // Gold and heat are recorded as they are earned, so the nav bar follows them.
-            rewards: rewards.map(|rewards| Rewards { live: true, ..rewards }),
+            rewards: rewards.map(|rewards| Rewards {
+                live: true,
+                ..rewards
+            }),
             student: Some(student),
             head: Some(html! {
                 link rel="stylesheet" href={ (root) "assets/style-question.css" };
@@ -3617,9 +3630,13 @@ mod tests {
     }
 
     async fn skill_page(db: &SqlitePool, student_id: &str, slug: &str) -> Response {
-        skill(State(db.clone()), signed_in(student_id), Path(slug.to_string()))
-            .await
-            .unwrap_or_else(|err| panic!("{:#}", err.0))
+        skill(
+            State(db.clone()),
+            signed_in(student_id),
+            Path(slug.to_string()),
+        )
+        .await
+        .unwrap_or_else(|err| panic!("{:#}", err.0))
     }
 
     #[tokio::test]
@@ -3634,7 +3651,10 @@ mod tests {
         }
         // Only exercises of the skill are listed, linked from one level below the root.
         let page = read_body(skill_page(&db, db::GUEST_ID, "multiplication").await).await;
-        assert!(page.contains(r#"href="../exercises/mul-times-7""#), "{page}");
+        assert!(
+            page.contains(r#"href="../exercises/mul-times-7""#),
+            "{page}"
+        );
         assert!(!page.contains("div-by-7"), "{page}");
         assert!(!page.contains("add-single-no-carry"), "{page}");
 
@@ -3759,12 +3779,18 @@ mod tests {
             (mastery::Level::Accurate, 1000),
             (mastery::Level::Fluent(mastery::Speed::Silver), 0),
         ];
-        let summary = exercise_summary(exercise, &[], &[], mastery::Speed::Bronze, &levels).into_string();
+        let summary =
+            exercise_summary(exercise, &[], &[], mastery::Speed::Bronze, &levels).into_string();
         assert!(
-            summary.contains(r#"<strong>Accurate</strong> reached! <span class="level-award">+1000 gold</span>"#),
+            summary.contains(
+                r#"<strong>Accurate</strong> reached! <span class="level-award">+1000 gold</span>"#
+            ),
             "{summary}"
         );
-        assert!(summary.contains("<strong>Silver</strong> reached!</p>"), "{summary}");
+        assert!(
+            summary.contains("<strong>Silver</strong> reached!</p>"),
+            "{summary}"
+        );
     }
 
     #[tokio::test]
@@ -3789,12 +3815,18 @@ mod tests {
         }
         assert!(earned > 0);
         let page = skills_page(&db, "erin").await;
-        let balance = page.split(r#"class="gold-balance""#).nth(1).expect("a balance");
+        let balance = page
+            .split(r#"class="gold-balance""#)
+            .nth(1)
+            .expect("a balance");
         assert!(
             balance.contains(&format!(r#"<span class="gold-value">{earned}</span>"#)),
             "{page}"
         );
-        assert!(balance.contains("student-name"), "the balance comes before the name");
+        assert!(
+            balance.contains("student-name"),
+            "the balance comes before the name"
+        );
 
         // The guest's practice is not recorded, so they have no gold.
         let page = skills_page(&db, db::GUEST_ID).await;
@@ -3833,8 +3865,14 @@ mod tests {
         db::add_student(&db, "erin", "Erin").await.unwrap();
         // Without weak facts or exercises to review, the first not at the goal is next.
         let page = read_body(skill_page(&db, "erin", "addition").await).await;
-        let next = page.split(r#"class="practice-next""#).nth(1).expect("a suggestion");
-        assert!(next.contains(r#"href="../exercises/add-single-no-carry""#), "{page}");
+        let next = page
+            .split(r#"class="practice-next""#)
+            .nth(1)
+            .expect("a suggestion");
+        assert!(
+            next.contains(r#"href="../exercises/add-single-no-carry""#),
+            "{page}"
+        );
         assert!(next.contains("Start here"), "{page}");
 
         // Times 7 is answered much more slowly than times 8, so its facts are weak.
@@ -3853,8 +3891,14 @@ mod tests {
                 .unwrap();
         }
         let page = read_body(skill_page(&db, "erin", "multiplication").await).await;
-        let next = page.split(r#"class="practice-next""#).nth(1).expect("a suggestion");
-        assert!(next.contains(r#"href="../exercises/mul-times-7""#), "{page}");
+        let next = page
+            .split(r#"class="practice-next""#)
+            .nth(1)
+            .expect("a suggestion");
+        assert!(
+            next.contains(r#"href="../exercises/mul-times-7""#),
+            "{page}"
+        );
         assert!(next.contains("Work on"), "{page}");
 
         // Suggestions are made only on each skill's page.
@@ -4219,7 +4263,9 @@ mod tests {
             slow_facts: Vec::new(),
             missed_facts: Vec::new(),
         };
-        simulate_exercise(&db, "erin", None, &practice).await.unwrap();
+        simulate_exercise(&db, "erin", None, &practice)
+            .await
+            .unwrap();
         let three_days_ago = db::now_ms() - 3 * 24 * 60 * 60 * 1000;
         let item = store::find("screen-time-15").unwrap();
         let (slug, name, price) = (item.slug, item.name, item.price);

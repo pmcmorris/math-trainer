@@ -188,7 +188,11 @@ impl Answer {
 /// history counts against the accuracy: no answers are 0% accurate, one right answer 50%,
 /// and four right answers of five 80%.
 pub fn accuracy(answers: usize, mistakes: usize, history: usize) -> f64 {
-    let counted = if answers < history { answers + 1 } else { answers };
+    let counted = if answers < history {
+        answers + 1
+    } else {
+        answers
+    };
     answers.saturating_sub(mistakes) as f64 / counted as f64
 }
 
@@ -252,7 +256,11 @@ impl Judged {
             .max();
         let levels = facts
             .iter()
-            .map(|fact| answers.get(fact).map_or(Level::NotStarted, |answers| fact_level(answers)))
+            .map(|fact| {
+                answers
+                    .get(fact)
+                    .map_or(Level::NotStarted, |answers| fact_level(answers))
+            })
             .collect();
         Judged {
             levels,
@@ -360,7 +368,9 @@ pub fn progress(
         .zip(FACTS.iter())
         .map(|(exercise, facts)| {
             if exercise.tests_several_facts() {
-                let answers = by_exercise.get(exercise.slug).map_or(&[][..], Vec::as_slice);
+                let answers = by_exercise
+                    .get(exercise.slug)
+                    .map_or(&[][..], Vec::as_slice);
                 Judged::of_window(answers)
             } else {
                 Judged::of_facts(facts, &by_fact)
@@ -533,9 +543,17 @@ mod tests {
         };
         assert_eq!(fact_level(&[]), Level::NotStarted);
         assert_eq!(fact_level(&[at(500.0, false); 3]), Level::Learning);
-        assert_eq!(fact_level(&[at(500.0, false); 4]), Level::Fluent(Speed::Platinum));
         assert_eq!(
-            fact_level(&[at(500.0, true), at(500.0, false), at(500.0, false), at(500.0, false)]),
+            fact_level(&[at(500.0, false); 4]),
+            Level::Fluent(Speed::Platinum)
+        );
+        assert_eq!(
+            fact_level(&[
+                at(500.0, true),
+                at(500.0, false),
+                at(500.0, false),
+                at(500.0, false)
+            ]),
             Level::Learning
         );
         // One slow answer does not set the speed: the median does.
@@ -584,7 +602,11 @@ mod tests {
     fn exercises_testing_several_facts_are_judged_from_their_recent_answers() {
         let exercise = find_exercise("add-double-single-carry").unwrap();
         assert!(exercise.tests_several_facts());
-        assert!(!find_exercise("add-single-no-carry").unwrap().tests_several_facts());
+        assert!(
+            !find_exercise("add-single-no-carry")
+                .unwrap()
+                .tests_several_facts()
+        );
         let answers = |count| {
             (0..count)
                 .map(|_| db::RecentExerciseAnswer {
@@ -601,8 +623,17 @@ mod tests {
         assert_eq!(level(&judged, exercise.slug), Level::Fluent(Speed::Gold));
         // Its facts are still tracked: knowing every fact of single-digit addition does
         // not make two-digit addition known.
-        let judged = progress(practiced("add-single-no-carry", 900.0), Vec::new(), &[], None, NOW);
-        assert_eq!(level(&judged, "add-single-no-carry"), Level::Fluent(Speed::Gold));
+        let judged = progress(
+            practiced("add-single-no-carry", 900.0),
+            Vec::new(),
+            &[],
+            None,
+            NOW,
+        );
+        assert_eq!(
+            level(&judged, "add-single-no-carry"),
+            Level::Fluent(Speed::Gold)
+        );
         assert_eq!(level(&judged, exercise.slug), Level::NotStarted);
     }
 

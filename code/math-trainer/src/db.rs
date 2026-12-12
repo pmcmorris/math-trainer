@@ -973,7 +973,10 @@ pub async fn pace(
 
 /// The levels a student has reached in each exercise, as exercise slugs and level classes
 /// (see `mastery::Level::class`).
-pub async fn levels_reached(db: &SqlitePool, student_id: &str) -> sqlx::Result<Vec<(String, String)>> {
+pub async fn levels_reached(
+    db: &SqlitePool,
+    student_id: &str,
+) -> sqlx::Result<Vec<(String, String)>> {
     sqlx::query_as("SELECT exercise_slug, level FROM levels_reached WHERE student_id = ?")
         .bind(student_id)
         .fetch_all(db)
@@ -1217,8 +1220,12 @@ mod tests {
             practice_ms: 2000.0,
             pace_ms: None,
         };
-        record_answer(&db, &answered(1, true), now_ms()).await.unwrap();
-        record_answer(&db, &answered(2, false), now_ms()).await.unwrap();
+        record_answer(&db, &answered(1, true), now_ms())
+            .await
+            .unwrap();
+        record_answer(&db, &answered(2, false), now_ms())
+            .await
+            .unwrap();
         let facts: Vec<(String, bool)> = session_facts(&db, session)
             .await
             .unwrap()
@@ -1310,20 +1317,29 @@ mod tests {
             ..answered(asked(session, 1, 7, 8), 1200.0, false)
         };
         record_answer(&db, &first, now_ms()).await.unwrap();
-        assert_eq!(pace(&db, "erin", "mul-times-7").await.unwrap(), Some(1500.0));
+        assert_eq!(
+            pace(&db, "erin", "mul-times-7").await.unwrap(),
+            Some(1500.0)
+        );
         // A resent answer is not counted again.
         let resent = Answered {
             pace_ms: Some(1400.0),
             ..answered(asked(session, 1, 7, 8), 1200.0, false)
         };
         record_answer(&db, &resent, now_ms()).await.unwrap();
-        assert_eq!(pace(&db, "erin", "mul-times-7").await.unwrap(), Some(1500.0));
+        assert_eq!(
+            pace(&db, "erin", "mul-times-7").await.unwrap(),
+            Some(1500.0)
+        );
         let second = Answered {
             pace_ms: Some(1400.0),
             ..answered(asked(session, 2, 7, 9), 1200.0, false)
         };
         record_answer(&db, &second, now_ms()).await.unwrap();
-        assert_eq!(pace(&db, "erin", "mul-times-7").await.unwrap(), Some(1400.0));
+        assert_eq!(
+            pace(&db, "erin", "mul-times-7").await.unwrap(),
+            Some(1400.0)
+        );
         // Other exercises have their own pace.
         assert_eq!(pace(&db, "erin", "mul-times-8").await.unwrap(), None);
     }

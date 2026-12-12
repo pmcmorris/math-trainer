@@ -37,10 +37,7 @@ const HEAT_FOR_PRACTICE: f64 = 0.5;
 /// failed question earns none, which is up to the caller.
 pub fn gold_for(value: f64, digits: usize, errors: u32, heat: f64, challenge: Challenge) -> u32 {
     let digits = digits.max(1);
-    let gold = accuracy_factor(errors, digits, challenge)
-        * heat
-        * challenge.factor()
-        * value;
+    let gold = accuracy_factor(errors, digits, challenge) * heat * challenge.factor() * value;
     gold.floor() as u32
 }
 
@@ -96,7 +93,9 @@ impl Challenge {
     pub fn explanation(self) -> &'static str {
         match self {
             Challenge::New => "You're still learning this one, so it pays 1.5× gold.",
-            Challenge::Growing => "You haven't reached your speed goal here yet, so it pays 1.25× gold.",
+            Challenge::Growing => {
+                "You haven't reached your speed goal here yet, so it pays 1.25× gold."
+            }
             Challenge::AtGoal => {
                 "You've reached your speed goal here, so it pays 0.75× gold. Exercises you're still learning pay more."
             }

@@ -83,7 +83,10 @@ impl std::str::FromStr for HardFact {
             _ => Op::Divide,
         };
         let number = |part: &str| part.trim().parse::<u8>().map_err(|_| invalid());
-        let (x, y) = (number(&text[..at])?, number(&text[at + symbol.len_utf8()..])?);
+        let (x, y) = (
+            number(&text[..at])?,
+            number(&text[at + symbol.len_utf8()..])?,
+        );
         match facts::tested(op, x, y).as_slice() {
             [tested] => Ok(HardFact(tested.fact)),
             _ => Err(invalid()),
@@ -273,7 +276,10 @@ fn plan_exercise(
 
         // The digits of the answer that show the facts the student finds hard.
         let hard_digits = |facts: &[HardFact]| -> Vec<usize> {
-            facts.iter().flat_map(|fact| fact.digits_in(question)).collect()
+            facts
+                .iter()
+                .flat_map(|fact| fact.digits_in(question))
+                .collect()
         };
         let missed_digits = hard_digits(&practice.missed_facts);
         let is_among = |facts: &[HardFact]| !hard_digits(facts).is_empty();
@@ -365,7 +371,14 @@ mod tests {
         assert!(tests(fact("7 × 8"), Op::Multiply, 7, 8));
         assert!(tests(fact("3+4"), Op::Add, 4, 3));
         // The ones column of 24 + 3 is 4 + 3.
-        assert_eq!(fact("3+4").digits_in(Question { op: Op::Add, x: 24, y: 3 }), [0]);
+        assert_eq!(
+            fact("3+4").digits_in(Question {
+                op: Op::Add,
+                x: 24,
+                y: 3
+            }),
+            [0]
+        );
         assert!(tests(fact("56/7"), Op::Divide, 56, 7));
         assert!(!tests(fact("56/7"), Op::Divide, 56, 8));
         assert!(!tests(fact("7x8"), Op::Add, 7, 8));
