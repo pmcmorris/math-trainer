@@ -264,12 +264,9 @@ pub fn results(
         .collect()
 }
 
-/// Weight added to a fact, when choosing facts to test, for each answer it lacks of the
-/// [`crate::mastery::MIN_FACT_ANSWERS`] it needs to be judged, so a fact never answered is
-/// likeliest of all.
-const MISSING_ANSWER_WEIGHT: f64 = 12.0;
-/// Weight added for each mistake in a fact's recent answers.
-const MISTAKE_WEIGHT: f64 = 10.0;
+/// Weight added to a fact, when choosing facts to test, for all of the accuracy it lacks,
+/// so a fact never answered, whose accuracy is 0, is likeliest of all.
+const INACCURACY_WEIGHT: f64 = 36.0;
 /// Weight added to a fact for each day since it was last answered, up to
 /// [`MAX_STALE_DAYS`].
 const STALE_WEIGHT_PER_DAY: f64 = 0.25;
@@ -286,8 +283,8 @@ struct Record {
 }
 
 /// How likely each fact is to be chosen for a question, from a student's recent answers
-/// to it: likeliest for facts never answered, then for those with recent mistakes,
-/// answered too few times to judge, or not answered for days.
+/// to it: likeliest for facts never answered, then for those least accurate, whether from
+/// recent mistakes or too few answers, and for those not answered for days.
 #[derive(Default)]
 pub struct Weights {
     records: HashMap<Fact, Record>,
@@ -324,15 +321,17 @@ impl Weights {
 
     pub fn weight(&self, fact: Fact) -> f64 {
         let Some(record) = self.records.get(&fact) else {
-            return 1.0 + MISSING_ANSWER_WEIGHT * crate::mastery::MIN_FACT_ANSWERS as f64;
+            return 1.0 + INACCURACY_WEIGHT;
         };
-        let missing = crate::mastery::MIN_FACT_ANSWERS.saturating_sub(record.mistakes.len());
         let mistakes = record.mistakes.iter().filter(|mistake| **mistake).count();
+        let accuracy = crate::mastery::accuracy(
+            record.mistakes.len(),
+            mistakes,
+            crate::mastery::RECENT_ANSWERS as usize,
+        );
         let stale_days =
             ((self.now_ms - record.last_answered) as f64 / DAY_MS).clamp(0.0, MAX_STALE_DAYS);
-        1.0 + MISSING_ANSWER_WEIGHT * missing as f64
-            + MISTAKE_WEIGHT * mistakes as f64
-            + STALE_WEIGHT_PER_DAY * stale_days
+        1.0 + INACCURACY_WEIGHT * (1.0 - accuracy) + STALE_WEIGHT_PER_DAY * stale_days
     }
 
     /// Chooses one of `options`, grouped by the fact each tests: a fact by its weight, then
@@ -523,9 +522,10 @@ mod tests {
         let new = weights.weight(Fact::add(5, 1, false));
         assert_eq!(weights.weight(known), 1.0);
         // Never answered is likeliest; recent mistakes and too few answers come next.
-        assert!(new > weights.weight(missed) && new > weights.weight(few));
-        assert!(weights.weight(missed) > 20.0 * weights.weight(known));
-        assert!(weights.weight(few) > 20.0 * weights.weight(known));
+        assert_eq!(new, 37.0);
+        assert!(new > weights.weight(few) && weights.weight(few) > weights.weight(missed));
+        assert!(weights.weight(missed) > 10.0 * weights.weight(known));
+        assert!(weights.weight(few) > 10.0 * weights.weight(known));
         // A fact not answered for days is likelier than one answered today.
         let later = Weights::new(&recent, now + 4 * DAY_MS as i64);
         assert!(later.weight(known) > weights.weight(known));

@@ -2,9 +2,10 @@
 //! the student's own average, so that an exercise can be achieved.
 //!
 //! A fact, such as 7 × 8, is judged from the last [`RECENT_ANSWERS`] answers that tested
-//! it, whichever exercise asked them. It is accurate once it has enough answers with few
-//! mistakes, and fluent at a [`Speed`] once it is also answered within that speed's time for
-//! each digit. An exercise whose questions each test one fact reaches a level once nearly
+//! it, whichever exercise asked them. Its [`accuracy`] can be worked out from any number
+//! of answers, though fewer than that many count against it. It is accurate once its
+//! accuracy reaches [`FACT_ACCURACY`], and fluent at a [`Speed`] once it is also answered
+//! within that speed's time for each digit. An exercise whose questions each test one fact reaches a level once nearly
 //! all of its facts have. An exercise whose questions test several facts, such as two-digit
 //! addition, asks too many different questions to judge one by one, so it is judged
 //! instead from its last [`WINDOW_ANSWERS`] answers.
@@ -21,21 +22,14 @@ use crate::{ALL_EXERCISES, Exercise, db};
 /// Answers that test each fact that judge it, most recent first.
 pub const RECENT_ANSWERS: u32 = 5;
 
-/// Answers a fact needs before it can be accurate.
-pub const MIN_FACT_ANSWERS: usize = 3;
-
-/// Mistakes a fact may have in its recent answers and still be accurate.
-const MAX_FACT_MISTAKES: usize = 1;
+/// Accuracy a fact needs to be accurate: at most 1 mistake in [`RECENT_ANSWERS`] answers.
+const FACT_ACCURACY: f64 = 0.8;
 
 /// Share of an exercise's facts that must reach a level for the exercise to reach it.
 const FACT_SHARE: f64 = 0.9;
 
 /// Most recent answers that judge an exercise whose questions test several facts.
 pub const WINDOW_ANSWERS: u32 = 50;
-
-/// Answers an exercise judged from its recent answers needs before it can reach a level
-/// beyond learning.
-const MIN_WINDOW_ANSWERS: usize = 30;
 
 /// Share of an exercise's recent answers that must reach a level for the exercise to reach
 /// it, when it is judged from them. Lower than [`FACT_SHARE`], since one answer says less
@@ -189,13 +183,23 @@ impl Answer {
     }
 }
 
+/// The share of `answers` given without a mistake, out of the last `history` answers. While
+/// there are fewer answers than that, one more is counted, as a mistake, so that too little
+/// history counts against the accuracy: no answers are 0% accurate, one right answer 50%,
+/// and four right answers of five 80%.
+pub fn accuracy(answers: usize, mistakes: usize, history: usize) -> f64 {
+    let counted = if answers < history { answers + 1 } else { answers };
+    answers.saturating_sub(mistakes) as f64 / counted as f64
+}
+
 /// The level of a fact from its recent answers.
 fn fact_level(answers: &[Answer]) -> Level {
     if answers.is_empty() {
         return Level::NotStarted;
     }
     let mistakes = answers.iter().filter(|answer| answer.mistake).count();
-    if answers.len() < MIN_FACT_ANSWERS || mistakes > MAX_FACT_MISTAKES {
+    // A little leeway, so that 4 right of 5 is not lost to rounding.
+    if accuracy(answers.len(), mistakes, RECENT_ANSWERS as usize) + 1e-9 < FACT_ACCURACY {
         return Level::Learning;
     }
     let mut times: Vec<f64> = answers.iter().map(|answer| answer.ms_per_digit).collect();
@@ -260,9 +264,9 @@ impl Judged {
     /// Judges an exercise from its recent answers, as a whole rather than fact by fact.
     fn of_window(answers: &[Answer]) -> Self {
         let mut levels: Vec<Level> = answers.iter().map(|answer| answer.level()).collect();
-        // Too few answers count as answers not yet given.
-        if levels.len() < MIN_WINDOW_ANSWERS {
-            levels.resize(MIN_WINDOW_ANSWERS, Level::NotStarted);
+        // As with the accuracy of a fact, too few answers count one more, not yet given.
+        if levels.len() < WINDOW_ANSWERS as usize {
+            levels.push(Level::NotStarted);
         }
         Judged {
             levels,
@@ -510,6 +514,17 @@ mod tests {
     }
 
     #[test]
+    fn too_few_answers_count_against_accuracy() {
+        assert_eq!(accuracy(0, 0, 5), 0.0);
+        assert_eq!(accuracy(1, 0, 5), 0.5);
+        assert_eq!(accuracy(1, 1, 5), 0.0);
+        assert_eq!(accuracy(3, 0, 5), 0.75);
+        assert_eq!(accuracy(4, 0, 5), 0.8);
+        assert_eq!(accuracy(5, 1, 5), 0.8);
+        assert_eq!(accuracy(5, 0, 5), 1.0);
+    }
+
+    #[test]
     fn a_fact_needs_several_answers_with_few_mistakes() {
         let at = |ms_per_digit, mistake| Answer {
             ms_per_digit,
@@ -517,17 +532,24 @@ mod tests {
             answered_at: 0,
         };
         assert_eq!(fact_level(&[]), Level::NotStarted);
-        assert_eq!(fact_level(&[at(500.0, false); 2]), Level::Learning);
+        assert_eq!(fact_level(&[at(500.0, false); 3]), Level::Learning);
+        assert_eq!(fact_level(&[at(500.0, false); 4]), Level::Fluent(Speed::Platinum));
         assert_eq!(
-            fact_level(&[at(500.0, true), at(500.0, true), at(500.0, false)]),
+            fact_level(&[at(500.0, true), at(500.0, false), at(500.0, false), at(500.0, false)]),
             Level::Learning
         );
         // One slow answer does not set the speed: the median does.
         assert_eq!(
-            fact_level(&[at(900.0, true), at(5000.0, false), at(950.0, false)]),
+            fact_level(&[
+                at(900.0, true),
+                at(5000.0, false),
+                at(950.0, false),
+                at(900.0, false),
+                at(980.0, false)
+            ]),
             Level::Fluent(Speed::Gold)
         );
-        assert_eq!(fact_level(&[at(3000.0, false); 3]), Level::Accurate);
+        assert_eq!(fact_level(&[at(3000.0, false); 4]), Level::Accurate);
     }
 
     #[test]
@@ -573,7 +595,7 @@ mod tests {
                 })
                 .collect()
         };
-        let judged = progress(Vec::new(), answers(10), &[], None, NOW);
+        let judged = progress(Vec::new(), answers(3), &[], None, NOW);
         assert_eq!(level(&judged, exercise.slug), Level::Learning);
         let judged = progress(Vec::new(), answers(40), &[], None, NOW);
         assert_eq!(level(&judged, exercise.slug), Level::Fluent(Speed::Gold));

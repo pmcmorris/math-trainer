@@ -42,8 +42,8 @@ The rules live in `code/math-trainer/src/facts.rs`, and the numbers below are me
 - A question worked in columns, such as 47 + 5, chooses the fact for each column from right to left, from those the column can have given the carry from the column before, then which digit goes on top.
   The exercise can still limit the facts, such as allowing no carrying or carrying at most once, and an answer never has more digits than the exercise allows.
 - Facts are chosen by weight, from the student's last 5 answers that tested each, in any exercise.
-  A fact starts at 1, gains 12 for each answer it lacks of the 3 it needs to be judged, and gains 10 for each recent mistake and 0.25 for each day since it was last answered, up to 2.
-  So a fact never answered (37) is far likelier than one known well (1), and one with recent mistakes is asked again soon.
+  A fact starts at 1, gains 36 times the accuracy it lacks (see [Facts](#facts)), and gains 0.25 for each day since it was last answered, up to 2.
+  So a fact never answered (37) is far likelier than one known well (1), and one with recent mistakes or few answers is asked again soon: 19 after one right answer, 10 after three, and 15.4 with 2 mistakes in 5.
 - The same question is never asked twice in a row.
   Asking a fact either way round means two questions in a row rarely share an answer without being kept apart on purpose.
 - The guest's practice is not recorded, so every fact is new to them and is chosen with equal chance.
@@ -176,11 +176,13 @@ Each answer records the facts it tested, with whether each had a mistake, in the
   In the 12 × 12 table every digit is the one fact, so a wrong key on any digit counts against it, and several wrong keys on one answer count as one mistake.
 - A failed question tests only the facts up to the digit it was failed on.
 
-A fact is judged from its last 5 answers, in any exercise:
+A fact is judged from its last 5 answers, in any exercise.
+Its accuracy is the share of them without a mistake, and can be worked out from any number of answers: while it has fewer than 5, one more answer is counted, as a mistake, so too little history counts against it.
+So no answers are 0% accurate, one right answer 50%, three right answers 75%, four 80%, and five 100%.
 
 - Not started: never answered.
-- Learning: fewer than 3 answers, or more than 1 mistake among them.
-- Accurate: at least 3 answers with at most 1 mistake.
+- Learning: accuracy below 80%.
+- Accurate: accuracy of at least 80%, such as four right answers, or one mistake in five.
 - Fluent at a speed: accurate, with a median time per digit within that speed's limit.
 
 The time per digit of each fact's answers is that of the whole answer.
@@ -200,7 +202,7 @@ An exercise whose questions each test one fact, such as Times 7, reaches a level
 Facts are shared, so practicing Times 7 also counts toward the 7 × 8 fact in Times 8 and Random multiplication.
 
 An exercise whose questions test several facts, such as two-digit addition, asks too many different questions for any of them to be answered several times.
-It is judged instead from its own last 50 answers, as a whole: it needs at least 30 answers, and reaches a level once 80% of those answers have, each answer being learning with a mistake, or else accurate or fluent by its time per digit.
+It is judged instead from its own last 50 answers, as a whole: it reaches a level once 80% of those answers have, counting one more answer that has not, while it has fewer than 50, each answer being learning with a mistake, or else accurate or fluent by its time per digit.
 Its facts are still tracked, and count toward the exercises that ask them one at a time.
 
 An exercise that is accurate or better but has not been practiced for 21 days is due for review.
