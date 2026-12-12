@@ -1,6 +1,7 @@
 -- Initial schema: students, their practice sessions, every answer and wrong key they
--- produce, and what they buy in the store. Statistics such as accuracy, speed, practice
--- time and gold balance are derived from these rows rather than stored.
+-- produce, gold awarded to them, and what they buy in the store. Statistics such as
+-- accuracy, speed, practice time and gold balance are derived from these rows rather
+-- than stored; only each student's pace in each exercise, a rolling average, is kept.
 --
 -- Conventions:
 -- - Times are INTEGER Unix milliseconds (UTC).
@@ -90,8 +91,8 @@ CREATE TABLE wrong_keys (
 CREATE INDEX wrong_keys_session_question ON wrong_keys (session_id, question_number);
 
 -- The purchase ledger: one item a student bought in the store with their gold. A
--- student's gold balance is the gold earned over all their answers less the gold spent
--- here. Items are defined in code, so each is referenced by slug; its name and price are
+-- student's gold balance is the gold earned over all their answers, plus gold awarded to
+-- them, less the gold spent here. Items are defined in code, so each is referenced by slug; its name and price are
 -- kept as they were when bought, as a receipt.
 CREATE TABLE purchases (
     id INTEGER PRIMARY KEY,
@@ -104,3 +105,27 @@ CREATE TABLE purchases (
 ) STRICT;
 
 CREATE INDEX purchases_student_purchased ON purchases (student_id, purchased_at);
+
+-- Gold awarded to a student by hand, such as a bonus from a parent or teacher, rather
+-- than earned by answering questions. It adds to the student's gold balance.
+CREATE TABLE gold_awards (
+    id INTEGER PRIMARY KEY,
+    student_id TEXT NOT NULL REFERENCES students (id) ON DELETE CASCADE,
+    gold INTEGER NOT NULL CHECK (gold > 0),
+    -- Why the gold was awarded, if given.
+    note TEXT,
+    awarded_at INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX gold_awards_student ON gold_awards (student_id);
+
+-- A student's pace in an exercise: a rolling average of the practice time, in
+-- milliseconds, of their answers to it, failed questions left out. Each answer moves it
+-- a step toward that answer's practice time. It sets what their next answer is worth, so
+-- that they earn the same gold for each minute of practice whatever their pace.
+CREATE TABLE answer_paces (
+    student_id TEXT NOT NULL REFERENCES students (id) ON DELETE CASCADE,
+    exercise_slug TEXT NOT NULL,
+    practice_ms REAL NOT NULL CHECK (practice_ms > 0),
+    PRIMARY KEY (student_id, exercise_slug)
+) STRICT;

@@ -2319,12 +2319,23 @@ async fn exercise_key(
         _ => None,
     };
     let heat = practice_ms_today.map_or(1.0, gold::heat);
+    // Likewise only a recorded, completed answer is valued by the student's pace in the
+    // exercise, and moves it; the guest's answers keep their starting value.
+    let pace_ms = match session {
+        Some(_) if complete => Some(
+            db::pace(&db, &student.id, exercise.slug)
+                .await?
+                .unwrap_or_else(|| gold::starting_pace(expected.len())),
+        ),
+        _ => None,
+    };
+    let value = gold::answer_value(pace_ms.unwrap_or_else(|| gold::starting_pace(expected.len())));
     let gold = if failed {
         0
     } else {
         // A mistake means at least one wrong key, even if the count was lost.
         let errors = state.errors.max(u32::from(state.mistake));
-        gold::gold_for(state.elapsed, expected.len(), errors, heat)
+        gold::gold_for(value, state.elapsed, expected.len(), errors, heat)
     };
     // The heat after this answer's practice, for the nav bar's flame.
     let heat_after = practice_ms_today.map(|today| gold::heat(today + practice_ms));
@@ -2356,6 +2367,7 @@ async fn exercise_key(
                 failed,
                 gold,
                 practice_ms,
+                pace_ms: pace_ms.map(|pace_ms| gold::next_pace(pace_ms, practice_ms)),
             };
             db::record_answer(&db, &answered, db::now_ms()).await?;
         }
@@ -3591,24 +3603,14 @@ mod tests {
         assert_eq!(typing_index(false, 1, 1), None);
     }
 
-    /// Gives a registered student at least `at_least` gold by simulating practice today.
+    /// Gives a registered student at least `at_least` gold, as an award, and returns their
+    /// balance.
     async fn earn_gold(db: &SqlitePool, student_id: &str, at_least: i64) -> i64 {
-        let practice = Practice {
-            questions: Some(400),
-            days_ago: 0,
-            minutes_ago: 0,
-            mistake_rate: 0.0,
-            seconds_per_digit: 0.6,
-            slow_facts: Vec::new(),
-            missed_facts: Vec::new(),
-        };
-        let earned = simulate_exercise(db, student_id, Some("mul-times-7"), &practice)
+        let gold = u32::try_from(at_least).unwrap() + 1000;
+        db::award_gold(db, student_id, gold, None, db::now_ms())
             .await
-            .unwrap()
-            .gold;
-        let earned = i64::from(earned);
-        assert!(earned >= at_least, "{earned} gold");
-        earned
+            .unwrap();
+        db::gold_balance(db, student_id).await.unwrap()
     }
 
     async fn store(db: &SqlitePool, student_id: &str, bought: Option<&str>) -> Response {
@@ -3738,6 +3740,17 @@ mod tests {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
         earn_gold(&db, "erin", 15000).await;
+        // The welcome page shows its periods only once the student has practiced.
+        let practice = Practice {
+            questions: Some(5),
+            days_ago: 0,
+            minutes_ago: 0,
+            mistake_rate: 0.0,
+            seconds_per_digit: 1.0,
+            slow_facts: Vec::new(),
+            missed_facts: Vec::new(),
+        };
+        simulate_exercise(&db, "erin", None, &practice).await.unwrap();
         let three_days_ago = db::now_ms() - 3 * 24 * 60 * 60 * 1000;
         let item = store::find("screen-time-15").unwrap();
         let (slug, name, price) = (item.slug, item.name, item.price);

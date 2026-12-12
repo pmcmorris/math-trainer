@@ -49,17 +49,24 @@ Each question answered earns gold; a failed question earns none.
 The rules live in `code/math-trainer/src/gold.rs`, and the numbers below are meant to be tuned.
 
 ```
-base = 0.5
-per_digit = 25
-gold = floor(accuracy × speed × heat × difficulty × (base + per_digit × digits))
+gold = floor(accuracy × speed × heat × difficulty × value)
+value = 1000 × pace in minutes
+pace after an answer = (60 × pace before it + the answer's practice time) / 61
+starting pace = the practice time that 0.5 + 25 × digits pays for
 ```
 
+- Value: adapts to the student, so answering at their own pace earns 1000 gold per minute of practice before the other factors.
+  It is the gold 1000 per minute pays for the student's pace in the exercise: a rolling average of the practice time of their answers to it, failed questions left out.
+  Practice time is an answer's time, up to its limit, plus the time its answer is shown.
+  Each answer is valued by the pace before it, then moves the pace with a weight of 1 against the pace's 60, so the pace follows the student's recent answers without keeping them; only the pace is stored.
+  A student new to an exercise starts at the pace that `0.5 + 25 × digits` gold pays for, 1.53 seconds for a one-digit answer, so their first answers are worth that and the value moves toward their own pace as they practice.
+  The guest's answers keep the starting value.
 - Accuracy: 1 with no wrong keys, 0.8 with fewer wrong keys than the answer has digits, and 0 otherwise.
-- Speed, by the time for each digit of the answer: 0.8 over 3 seconds, and 1 otherwise. There is no bonus for answering faster: gold is paid for each answer, so a faster student already earns more in a minute by answering more questions.
+- Speed, by the time for each digit of the answer: 0.8 over 3 seconds, and 1 otherwise. There is no bonus for answering faster, since the value already follows the student's pace.
 - Heat: see below.
 - Difficulty: 1 for now. Later, exercises will be rated for difficulty against the student's level, and harder ones will earn more.
 
-For example, a two-digit answer typed cleanly in 2.25 seconds, 1.125 seconds a digit, earns `floor(1 × 1 × 1 × 1 × 50.5)` = 50 gold.
+For example, a student whose pace in an exercise is 1.4 seconds of practice an answer has answers worth `1000 × 1.4 / 60` = 23.3, so an answer typed cleanly earns `floor(1 × 1 × 1 × 1 × 23.3)` = 23 gold.
 
 Earning gold plays a short sound of coins.
 A student's gold balance is all the gold they have earned, plus any awarded to them, less what they have spent in the store, carried forward from day to day.
@@ -67,7 +74,7 @@ Gold is awarded by hand with the `award-gold` command, such as a bonus from a pa
 It is shown in the nav bar just left of their name; during an exercise it rises as gold is earned.
 Guest practice is not recorded, so the guest has no balance.
 
-The intent of the tuning is that a student working at their level will earn about 1000 gold per minute.
+The value makes a student earn about 1000 gold per minute of practice whatever their pace or the length of the answers; accuracy, slow answers and heat then move it from there.
 A focused student working hard will earn more.
 A distracted student will earn less.
 

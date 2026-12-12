@@ -56,3 +56,8 @@ A student's mastery of an exercise is worked out from their recent answers to ea
 Exercises practice a skill, lessons teach one, and tests measure proficiency, so each is its own kind of activity rather than a variant of another.
 - Code, URLs, data and documentation name each by its own term; what practices a skill is an exercise, never a lesson.
 - Lessons and tests get their own definitions, pages and records when they are built, rather than reusing those of exercises.
+
+### Value answers by each student's recent pace
+Gold is paid so that a student earns a fixed amount per minute of practice before other factors, by valuing each answer from their own recent pace in the exercise, rather than by a formula meant to suit every exercise and student.
+- Only a rolling average of each student's practice time an answer in each exercise is stored, not the answer times it comes from, and each answer updates it.
+- Store prices are set in gold per minute of practice, which this keeps steady.

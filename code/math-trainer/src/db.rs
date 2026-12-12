@@ -273,11 +273,14 @@ pub struct Answered<'a> {
     /// Milliseconds of practice the question credits to its session: its elapsed time,
     /// up to the question's limit, plus the time its answer is shown.
     pub practice_ms: f64,
+    /// The student's pace in the session's exercise after this answer, if it moves it.
+    pub pace_ms: Option<f64>,
 }
 
-/// Records a question answered at time `at`, adds its practice time to its session, and
-/// extends the session to `at`. A question that is already recorded for the session, such
-/// as from a resent request, is not recorded or credited again.
+/// Records a question answered at time `at`, adds its practice time to its session, sets
+/// the student's pace in the session's exercise if the answer moves it, and extends the
+/// session to `at`. A question that is already recorded for the session, such as from a
+/// resent request, is not recorded, credited or counted toward the pace again.
 pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>, at: i64) -> sqlx::Result<()> {
     let Answered {
         question: asked,
@@ -287,6 +290,7 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>, at: i64) ->
         failed,
         gold,
         practice_ms,
+        pace_ms,
     } = answered;
     let mut tx = db.begin().await?;
     let inserted = sqlx::query(
@@ -309,11 +313,24 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>, at: i64) ->
     .bind(at)
     .execute(&mut *tx)
     .await?;
-    let credited = if inserted.rows_affected() == 1 {
+    let inserted = inserted.rows_affected() == 1;
+    let credited = if inserted {
         practice_ms.round() as i64
     } else {
         0
     };
+    if let Some(pace_ms) = pace_ms.filter(|_| inserted) {
+        sqlx::query(
+            "INSERT INTO answer_paces (student_id, exercise_slug, practice_ms) \
+             SELECT student_id, exercise_slug, ? FROM practice_sessions WHERE id = ? \
+             ON CONFLICT (student_id, exercise_slug) \
+             DO UPDATE SET practice_ms = excluded.practice_ms",
+        )
+        .bind(pace_ms)
+        .bind(asked.session_id)
+        .execute(&mut *tx)
+        .await?;
+    }
     sqlx::query(
         "UPDATE practice_sessions \
          SET ended_at = MAX(ended_at, ?), practice_ms = practice_ms + ? \
@@ -834,6 +851,22 @@ pub async fn recent_answers(
     .await
 }
 
+/// A student's pace in an exercise, in milliseconds of practice an answer, if they have
+/// answered any of its questions.
+pub async fn pace(
+    db: &SqlitePool,
+    student_id: &str,
+    exercise_slug: &str,
+) -> sqlx::Result<Option<f64>> {
+    sqlx::query_scalar(
+        "SELECT practice_ms FROM answer_paces WHERE student_id = ? AND exercise_slug = ?",
+    )
+    .bind(student_id)
+    .bind(exercise_slug)
+    .fetch_optional(db)
+    .await
+}
+
 /// The current time in Unix milliseconds, as times are stored.
 pub fn now_ms() -> i64 {
     SystemTime::now()
@@ -1038,7 +1071,39 @@ mod tests {
             failed: false,
             gold: if mistake { 0 } else { 4 },
             practice_ms: elapsed_ms.min(10_000.0),
+            pace_ms: None,
         }
+    }
+
+    #[tokio::test]
+    async fn answers_set_the_pace_in_their_exercise_once() {
+        let db = open_in_memory().await.unwrap();
+        add_student(&db, "erin", "Erin").await.unwrap();
+        let session = start_session(&db, "erin", "mul-times-7", now_ms())
+            .await
+            .unwrap();
+        assert_eq!(pace(&db, "erin", "mul-times-7").await.unwrap(), None);
+        let first = Answered {
+            pace_ms: Some(1500.0),
+            ..answered(asked(session, 1, 7, 8), 1200.0, false)
+        };
+        record_answer(&db, &first, now_ms()).await.unwrap();
+        assert_eq!(pace(&db, "erin", "mul-times-7").await.unwrap(), Some(1500.0));
+        // A resent answer is not counted again.
+        let resent = Answered {
+            pace_ms: Some(1400.0),
+            ..answered(asked(session, 1, 7, 8), 1200.0, false)
+        };
+        record_answer(&db, &resent, now_ms()).await.unwrap();
+        assert_eq!(pace(&db, "erin", "mul-times-7").await.unwrap(), Some(1500.0));
+        let second = Answered {
+            pace_ms: Some(1400.0),
+            ..answered(asked(session, 2, 7, 9), 1200.0, false)
+        };
+        record_answer(&db, &second, now_ms()).await.unwrap();
+        assert_eq!(pace(&db, "erin", "mul-times-7").await.unwrap(), Some(1400.0));
+        // Other exercises have their own pace.
+        assert_eq!(pace(&db, "erin", "mul-times-8").await.unwrap(), None);
     }
 
     #[tokio::test]
