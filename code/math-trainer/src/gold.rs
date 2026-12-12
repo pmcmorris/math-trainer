@@ -39,20 +39,11 @@ fn accuracy_factor(errors: u32, digits: usize) -> f64 {
     }
 }
 
-/// By the time an answer took for each digit, in milliseconds: 0.8 over 3 seconds, 1 from
-/// 3 down to 2 seconds, then rising steadily to 2 at 0.25 seconds, and 2.5 for anything
-/// faster.
+/// By the time an answer took for each digit, in milliseconds: 0.8 over 3 seconds, and 1
+/// otherwise. Faster answers earn no more each, since gold is paid for each answer and a
+/// faster student already answers more of them in a minute.
 fn speed_factor(ms_per_digit: f64) -> f64 {
-    let seconds = ms_per_digit / 1000.0;
-    if seconds > 3.0 {
-        0.8
-    } else if seconds >= 2.0 {
-        1.0
-    } else if seconds >= 0.25 {
-        1.0 + (2.0 - seconds) / (2.0 - 0.25)
-    } else {
-        2.5
-    }
+    if ms_per_digit > 3000.0 { 0.8 } else { 1.0 }
 }
 
 /// How hard the question is for the student. Always 1 for now; later, harder exercises
@@ -91,13 +82,11 @@ mod tests {
     }
 
     #[test]
-    fn faster_answers_earn_more() {
+    fn only_slow_answers_earn_less() {
         assert_eq!(speed_factor(3500.0), 0.8);
         assert_eq!(speed_factor(3000.0), 1.0);
-        assert_eq!(speed_factor(2000.0), 1.0);
-        assert!((speed_factor(1125.0) - 1.5).abs() < 1e-9);
-        assert!((speed_factor(250.0) - 2.0).abs() < 1e-9);
-        assert_eq!(speed_factor(200.0), 2.5);
+        assert_eq!(speed_factor(1100.0), 1.0);
+        assert_eq!(speed_factor(100.0), 1.0);
     }
 
     #[test]
@@ -114,11 +103,11 @@ mod tests {
         // One digit is worth 25.5 before its factors.
         assert_eq!(gold_for(2500.0, 1, 0, 1.0), 25);
         assert_eq!(gold_for(4000.0, 1, 0, 1.0), 20);
-        assert_eq!(gold_for(100.0, 1, 0, 1.0), 63);
-        // Two digits are worth 50.5: at 1.125 s a digit, 1.5 × 50.5.
-        assert_eq!(gold_for(2250.0, 2, 0, 1.0), 75);
-        assert_eq!(gold_for(2250.0, 2, 1, 1.0), 60);
-        assert_eq!(gold_for(2250.0, 2, 0, 1.5), 113);
+        assert_eq!(gold_for(100.0, 1, 0, 1.0), 25);
+        // Two digits are worth 50.5.
+        assert_eq!(gold_for(2250.0, 2, 0, 1.0), 50);
+        assert_eq!(gold_for(2250.0, 2, 1, 1.0), 40);
+        assert_eq!(gold_for(2250.0, 2, 0, 1.5), 75);
         // As many wrong keys as digits earns nothing.
         assert_eq!(gold_for(2250.0, 2, 2, 1.5), 0);
     }

@@ -55,11 +55,11 @@ gold = floor(accuracy × speed × heat × difficulty × (base + per_digit × dig
 ```
 
 - Accuracy: 1 with no wrong keys, 0.8 with fewer wrong keys than the answer has digits, and 0 otherwise.
-- Speed, by the time for each digit of the answer: 0.8 over 3 seconds, 1 from 3 down to 2 seconds, then rising steadily to 2 at 0.25 seconds, and 2.5 for anything faster.
+- Speed, by the time for each digit of the answer: 0.8 over 3 seconds, and 1 otherwise. There is no bonus for answering faster: gold is paid for each answer, so a faster student already earns more in a minute by answering more questions.
 - Heat: see below.
 - Difficulty: 1 for now. Later, exercises will be rated for difficulty against the student's level, and harder ones will earn more.
 
-For example, a two-digit answer typed cleanly in 2.25 seconds, 1.125 seconds a digit, earns `floor(1 × 1.5 × 1 × 1 × 50.5)` = 75 gold.
+For example, a two-digit answer typed cleanly in 2.25 seconds, 1.125 seconds a digit, earns `floor(1 × 1 × 1 × 1 × 50.5)` = 50 gold.
 
 Earning gold plays a short sound of coins.
 A student's gold balance is all the gold they have earned, plus any awarded to them, less what they have spent in the store, carried forward from day to day.

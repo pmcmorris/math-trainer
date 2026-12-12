@@ -2911,9 +2911,9 @@ mod tests {
             db::AnswerTotals {
                 questions: 1,
                 clean: 0,
-                // Two digits are worth 50.5; 0.6 s a digit multiplies that by 1.8, and
-                // the wrong key by 0.8: 72.72, rounded down.
-                gold: 72,
+                // Two digits are worth 50.5, and the wrong key multiplies that by 0.8:
+                // 40.4, rounded down.
+                gold: 40,
                 mean_ms: Some(1200.0)
             }
         );
