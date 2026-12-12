@@ -293,7 +293,7 @@ fn stats_view(periods: &Periods) -> Markup {
             "today",
             "Today",
             today,
-            ("Exercises", today.stats.sessions),
+            ("Exercises", today.stats.exercises.len() as i64),
             not_today.as_str(),
         ),
         (
@@ -639,14 +639,19 @@ fn mean_time(totals: &db::AnswerTotals) -> String {
         .map_or("–".to_string(), |ms| format!("{:.1} s", ms / 1000.0))
 }
 
-/// A length of practice in hours and minutes, or seconds when under a minute.
+/// A length of practice in hours and minutes to the nearest tenth, or whole seconds when
+/// under a minute.
 fn practice_time(ms: i64) -> String {
-    let seconds = ms / 1000;
-    let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
-    match (hours, minutes) {
-        (0, 0) => format!("{seconds} s"),
-        (0, _) => format!("{minutes} min"),
-        _ => format!("{hours} h {minutes} min"),
+    if ms < 60_000 {
+        return format!("{} s", ms / 1000);
+    }
+    // Rounded to tenths of a minute first, so 59.97 minutes shows as 1 h 0.0 min.
+    let tenths = (ms + 3_000) / 6_000;
+    let (hours, minutes, tenth) = (tenths / 600, tenths / 10 % 60, tenths % 10);
+    if hours == 0 {
+        format!("{minutes}.{tenth} min")
+    } else {
+        format!("{hours} h {minutes}.{tenth} min")
     }
 }
 
@@ -3321,6 +3326,36 @@ mod tests {
         assert_eq!(page.matches("Exercises Logged").count(), 3, "{page}");
     }
 
+    #[tokio::test]
+    async fn todays_exercise_count_counts_each_exercise_once() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        // Times 7 is left and come back to, so it has two sessions.
+        for slug in ["mul-times-7", "mul-times-7", "mul-times-8"] {
+            let practice = Practice {
+                questions: Some(3),
+                days_ago: 0,
+                minutes_ago: 0,
+                mistake_rate: 0.0,
+                seconds_per_digit: 1.0,
+                slow_facts: Vec::new(),
+                missed_facts: Vec::new(),
+            };
+            simulate_exercise(&db, "erin", Some(slug), &practice)
+                .await
+                .unwrap();
+        }
+        let page = welcome(State(db), signed_in("erin"))
+            .await
+            .unwrap_or_else(|err| panic!("{:#}", err.0))
+            .into_string();
+        // Matching the rows of the exercises logged today.
+        assert!(
+            page.contains("<div><dt>Exercises</dt><dd>2</dd></div>"),
+            "{page}"
+        );
+    }
+
     #[test]
     fn a_session_signal_without_a_session_is_read_as_none() {
         let read = |session: serde_json::Value| {
@@ -3546,8 +3581,14 @@ mod tests {
         assert_eq!(practice_minutes(20_000), "<1");
         assert_eq!(practice_minutes(150_000), "3");
         assert_eq!(practice_time(45_000), "45 s");
-        assert_eq!(practice_time(12 * 60_000 + 30_000), "12 min");
-        assert_eq!(practice_time(65 * 60_000), "1 h 5 min");
+        assert_eq!(practice_time(59_999), "59 s");
+        assert_eq!(practice_time(60_000), "1.0 min");
+        assert_eq!(practice_time(12 * 60_000 + 30_000), "12.5 min");
+        // Rounded to the nearest tenth, carrying into the next minute and hour.
+        assert_eq!(practice_time(838_223), "14.0 min");
+        assert_eq!(practice_time(838_000 - 30_000), "13.5 min");
+        assert_eq!(practice_time(60 * 60_000 - 1_000), "1 h 0.0 min");
+        assert_eq!(practice_time(65 * 60_000), "1 h 5.0 min");
         assert_eq!(days_ago(0), "today");
         assert_eq!(days_ago(1), "yesterday");
         assert_eq!(days_ago(3), "3 days ago");

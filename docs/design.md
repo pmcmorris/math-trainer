@@ -176,16 +176,13 @@ Each answer records the facts it tested, with whether each had a mistake, in the
   In the 12 × 12 table every digit is the one fact, so a wrong key on any digit counts against it, and several wrong keys on one answer count as one mistake.
 - A failed question tests only the facts up to the digit it was failed on.
 
-A fact is judged from its last 5 answers, in any exercise.
-Its accuracy is the share of them without a mistake, and can be worked out from any number of answers: while it has fewer than 5, one more answer is counted, as a mistake, so too little history counts against it.
-So no answers are 0% accurate, one right answer 50%, three right answers 75%, four 80%, and five 100%.
+A fact has no level; levels belong to exercises.
+A fact has two statistics, worked out from its last 5 answers, in any exercise:
 
-- Not started: never answered.
-- Learning: accuracy below 80%.
-- Accurate: accuracy of at least 80%, such as four right answers, or one mistake in five.
-- Fluent at a speed: accurate, with a median time per digit within that speed's limit.
-
-The time per digit of each fact's answers is that of the whole answer.
+- Accuracy: the share of them without a mistake, which can be worked out from any number of answers: while it has fewer than 5, one more answer is counted, as a mistake, so too little history counts against it.
+  So no answers are 0% accurate, one right answer 50%, three right answers 75%, four 80%, and five 100%.
+- Time per digit: the median of its answers' times per digit, mistakes included, so one slow answer does not set it.
+  The time per digit of each fact's answers is that of the whole answer.
 
 ### Speeds
 
@@ -198,11 +195,19 @@ The time per digit of each fact's answers is that of the whole answer.
 
 ### Exercises
 
-An exercise whose questions each test one fact, such as Times 7, reaches a level once 90% of its facts have.
+An exercise has one of these levels:
+
+- Not started: none of its facts, or none of its own answers, have been answered.
+- Learning: answered, but not yet accurate.
+- Accurate: answered accurately, but slower than every speed.
+- Fluent at a speed: answered accurately within that speed's limit.
+
+An exercise whose questions each test one fact, such as Times 7, is accurate once 90% of its facts have an accuracy of at least 80%, such as four right answers, or one mistake in five.
+It is fluent at a speed once 90% of its facts have that accuracy and a time per digit within the speed's limit.
 Facts are shared, so practicing Times 7 also counts toward the 7 × 8 fact in Times 8 and Random multiplication.
 
 An exercise whose questions test several facts, such as two-digit addition, asks too many different questions for any of them to be answered several times.
-It is judged instead from its own last 50 answers, as a whole: it reaches a level once 80% of those answers have, counting one more answer that has not, while it has fewer than 50, each answer being learning with a mistake, or else accurate or fluent by its time per digit.
+It is judged instead from its own last 50 answers, as a whole: it is accurate once 80% of those answers had no mistake, and fluent at a speed once 80% had no mistake and a time per digit within the speed's limit, counting one more answer that has neither while it has fewer than 50.
 Its facts are still tracked, and count toward the exercises that ask them one at a time.
 
 An exercise that is accurate or better but has not been practiced for 21 days is due for review.
@@ -254,5 +259,5 @@ After a mixed exercise, this sends a student who stumbles on 7 × 8 and 6 × 7 t
 
 - A suggested path through the exercises, such as times 2, 5 and 10 before times 6 to 9, and divide by n after times n, used for recommendations without locking exercises.
 - A suggested path for Practice Next to follow, in place of the order exercises are listed in.
-- A fact map on the welcome page, a times table and addition grid colored by each fact's level.
+- A fact map on the welcome page, a times table and addition grid colored by each fact's accuracy and time per digit.
 - More progress after an exercise: a level reached, or how many facts are left to the next level.

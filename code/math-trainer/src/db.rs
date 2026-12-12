@@ -436,9 +436,8 @@ pub struct Stats {
     pub totals: AnswerTotals,
     /// Milliseconds of practice credited by answered questions, each up to its limit.
     pub practice_ms: i64,
-    /// Sessions in which at least one question was answered.
-    pub sessions: i64,
-    /// Distinct days, in the server's time zone, with at least one such session.
+    /// Distinct days, in the server's time zone, with at least one session in which a
+    /// question was answered.
     pub days: i64,
     /// Totals for each exercise practiced, by exercise slug.
     pub exercises: Vec<(String, AnswerTotals)>,
@@ -447,7 +446,6 @@ pub struct Stats {
 #[derive(sqlx::FromRow)]
 struct SessionTotals {
     practice_ms: i64,
-    sessions: i64,
     days: i64,
 }
 
@@ -499,7 +497,6 @@ pub async fn student_stats(db: &SqlitePool, student_id: &str, since: i64) -> sql
     let sessions: SessionTotals = sqlx::query_as(
         "SELECT \
              COALESCE(SUM(s.practice_ms), 0) AS practice_ms, \
-             COUNT(s.id) AS sessions, \
              COUNT(DISTINCT date(s.started_at / 1000, 'unixepoch', 'localtime')) AS days \
          FROM practice_sessions s \
          WHERE s.student_id = ? AND s.started_at >= ? \
@@ -524,7 +521,6 @@ pub async fn student_stats(db: &SqlitePool, student_id: &str, since: i64) -> sql
     Ok(Stats {
         totals,
         practice_ms: sessions.practice_ms,
-        sessions: sessions.sessions,
         days: sessions.days,
         exercises: exercises
             .into_iter()
@@ -1447,7 +1443,6 @@ mod tests {
                 mean_ms: Some(2000.0)
             }
         );
-        assert_eq!(stats.sessions, 2);
         assert_eq!(stats.days, 1);
         assert_eq!(days_since_practice(&db, "erin").await.unwrap(), Some(0));
         assert_eq!(days_since_practice(&db, "loxley").await.unwrap(), None);

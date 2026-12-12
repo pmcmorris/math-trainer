@@ -450,7 +450,6 @@ mod tests {
         assert_eq!(stats.totals.questions, 30);
         assert_eq!(stats.totals.clean, i64::from(30 - simulated.mistakes));
         assert_eq!(stats.totals.gold, i64::from(simulated.gold));
-        assert_eq!(stats.sessions, 1);
         assert_eq!(stats.days, 1);
         assert_eq!(db::days_since_practice(&db, "erin").await.unwrap(), Some(2));
         // Answers to times 7 have at most 2 digits, so each credits at most 10 seconds,

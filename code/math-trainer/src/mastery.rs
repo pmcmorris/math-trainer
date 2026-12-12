@@ -1,14 +1,17 @@
 //! How well a student knows each exercise, judged against fixed goals rather than against
 //! the student's own average, so that an exercise can be achieved.
 //!
-//! A fact, such as 7 × 8, is judged from the last [`RECENT_ANSWERS`] answers that tested
-//! it, whichever exercise asked them. Its [`accuracy`] can be worked out from any number
-//! of answers, though fewer than that many count against it. It is accurate once its
-//! accuracy reaches [`FACT_ACCURACY`], and fluent at a [`Speed`] once it is also answered
-//! within that speed's time for each digit. An exercise whose questions each test one fact reaches a level once nearly
-//! all of its facts have. An exercise whose questions test several facts, such as two-digit
-//! addition, asks too many different questions to judge one by one, so it is judged
-//! instead from its last [`WINDOW_ANSWERS`] answers.
+//! Levels belong to exercises. A fact, such as 7 × 8, has no level, only statistics from
+//! the last [`RECENT_ANSWERS`] answers that tested it, whichever exercise asked them: its
+//! [`accuracy`], which can be worked out from any number of answers, though fewer than that
+//! many count against it, and its median time for each digit.
+//!
+//! An exercise whose questions each test one fact is accurate once nearly all of its facts
+//! have an accuracy of at least [`FACT_ACCURACY`], and fluent at a [`Speed`] once nearly all
+//! are also answered within that speed's time for each digit. An exercise whose questions
+//! test several facts, such as two-digit addition, asks too many different questions to
+//! judge one by one, so it is judged the same way from its last [`WINDOW_ANSWERS`] answers,
+//! each accurate if it had no mistake.
 //!
 //! Each student has a speed goal: the speed for their age, raised one speed at a time as
 //! they reach it on most of the exercises they have practiced.
@@ -22,17 +25,19 @@ use crate::{ALL_EXERCISES, Exercise, db};
 /// Answers that test each fact that judge it, most recent first.
 pub const RECENT_ANSWERS: u32 = 5;
 
-/// Accuracy a fact needs to be accurate: at most 1 mistake in [`RECENT_ANSWERS`] answers.
+/// Accuracy a fact needs to count toward an exercise being accurate or fluent: at most 1
+/// mistake in [`RECENT_ANSWERS`] answers.
 const FACT_ACCURACY: f64 = 0.8;
 
-/// Share of an exercise's facts that must reach a level for the exercise to reach it.
+/// Share of an exercise's facts that must be accurate, and within a speed's time, for the
+/// exercise to reach that level.
 const FACT_SHARE: f64 = 0.9;
 
 /// Most recent answers that judge an exercise whose questions test several facts.
 pub const WINDOW_ANSWERS: u32 = 50;
 
-/// Share of an exercise's recent answers that must reach a level for the exercise to reach
-/// it, when it is judged from them. Lower than [`FACT_SHARE`], since one answer says less
+/// Share of an exercise's recent answers that must be accurate, and within a speed's time,
+/// for the exercise to reach that level, when it is judged from them. Lower than [`FACT_SHARE`], since one answer says less
 /// than several answers to a fact do.
 const WINDOW_SHARE: f64 = 0.8;
 
@@ -80,14 +85,6 @@ impl Speed {
         }
     }
 
-    /// The fastest speed that a time for each digit, in milliseconds, is within.
-    fn of(ms_per_digit: f64) -> Option<Speed> {
-        Speed::ALL
-            .into_iter()
-            .rev()
-            .find(|speed| ms_per_digit <= speed.ms_per_digit())
-    }
-
     fn faster(self) -> Option<Speed> {
         Speed::ALL.into_iter().find(|speed| *speed > self)
     }
@@ -104,7 +101,7 @@ impl Speed {
     }
 }
 
-/// How well a fact or an exercise is known, from least to best.
+/// How well an exercise is known, from least to best.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
     NotStarted,
@@ -173,16 +170,6 @@ struct Answer {
     answered_at: i64,
 }
 
-impl Answer {
-    /// The level a single answer shows.
-    fn level(&self) -> Level {
-        if self.mistake {
-            return Level::Learning;
-        }
-        Speed::of(self.ms_per_digit).map_or(Level::Accurate, Level::Fluent)
-    }
-}
-
 /// The share of `answers` given without a mistake, out of the last `history` answers. While
 /// there are fewer answers than that, one more is counted, as a mistake, so that too little
 /// history counts against the accuracy: no answers are 0% accurate, one right answer 50%,
@@ -196,25 +183,42 @@ pub fn accuracy(answers: usize, mistakes: usize, history: usize) -> f64 {
     answers.saturating_sub(mistakes) as f64 / counted as f64
 }
 
-/// The level of a fact from its recent answers.
-fn fact_level(answers: &[Answer]) -> Level {
-    if answers.is_empty() {
-        return Level::NotStarted;
+/// What a student's recent answers to a fact show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FactStats {
+    /// The share of the answers without a mistake; see [`accuracy`].
+    accuracy: f64,
+    /// The median time for each digit of the answers, in milliseconds, mistakes included,
+    /// so that one slow answer does not set it.
+    ms_per_digit: f64,
+}
+
+impl FactStats {
+    /// The statistics of a fact from its recent answers, if it has any.
+    fn of(answers: &[Answer]) -> Option<FactStats> {
+        if answers.is_empty() {
+            return None;
+        }
+        let mistakes = answers.iter().filter(|answer| answer.mistake).count();
+        let mut times: Vec<f64> = answers.iter().map(|answer| answer.ms_per_digit).collect();
+        times.sort_by(f64::total_cmp);
+        let middle = times.len() / 2;
+        let median = if times.len().is_multiple_of(2) {
+            (times[middle - 1] + times[middle]) / 2.0
+        } else {
+            times[middle]
+        };
+        Some(FactStats {
+            accuracy: accuracy(answers.len(), mistakes, RECENT_ANSWERS as usize),
+            ms_per_digit: median,
+        })
     }
-    let mistakes = answers.iter().filter(|answer| answer.mistake).count();
-    // A little leeway, so that 4 right of 5 is not lost to rounding.
-    if accuracy(answers.len(), mistakes, RECENT_ANSWERS as usize) + 1e-9 < FACT_ACCURACY {
-        return Level::Learning;
+
+    /// Whether the fact is accurate enough to count toward an exercise's level.
+    fn accurate(&self) -> bool {
+        // A little leeway, so that 4 right of 5 is not lost to rounding.
+        self.accuracy + 1e-9 >= FACT_ACCURACY
     }
-    let mut times: Vec<f64> = answers.iter().map(|answer| answer.ms_per_digit).collect();
-    times.sort_by(f64::total_cmp);
-    let middle = times.len() / 2;
-    let median = if times.len().is_multiple_of(2) {
-        (times[middle - 1] + times[middle]) / 2.0
-    } else {
-        times[middle]
-    };
-    Speed::of(median).map_or(Level::Accurate, Level::Fluent)
 }
 
 /// How well a student knows an exercise.
@@ -237,10 +241,12 @@ impl ExerciseProgress {
     }
 }
 
-/// The judgements of an exercise: the levels of its facts, or of its recent answers,
-/// with the share of them that must reach a level for the exercise to reach it.
+/// The judgements of an exercise: for each of its facts, or of its recent answers, the
+/// time for each digit it was answered in if it was accurate, or nothing if it was not,
+/// with the share of them that must be accurate, and within a speed's time, for the
+/// exercise to reach that level.
 struct Judged {
-    levels: Vec<Level>,
+    accurate_ms: Vec<Option<f64>>,
     share: f64,
     last_answered: Option<i64>,
 }
@@ -254,16 +260,18 @@ impl Judged {
             .flatten()
             .map(|answer| answer.answered_at)
             .max();
-        let levels = facts
+        let accurate_ms = facts
             .iter()
             .map(|fact| {
                 answers
                     .get(fact)
-                    .map_or(Level::NotStarted, |answers| fact_level(answers))
+                    .and_then(|answers| FactStats::of(answers))
+                    .filter(FactStats::accurate)
+                    .map(|stats| stats.ms_per_digit)
             })
             .collect();
         Judged {
-            levels,
+            accurate_ms,
             share: FACT_SHARE,
             last_answered,
         }
@@ -271,34 +279,45 @@ impl Judged {
 
     /// Judges an exercise from its recent answers, as a whole rather than fact by fact.
     fn of_window(answers: &[Answer]) -> Self {
-        let mut levels: Vec<Level> = answers.iter().map(|answer| answer.level()).collect();
+        let mut accurate_ms: Vec<Option<f64>> = answers
+            .iter()
+            .map(|answer| (!answer.mistake).then_some(answer.ms_per_digit))
+            .collect();
         // As with the accuracy of a fact, too few answers count one more, not yet given.
-        if levels.len() < WINDOW_ANSWERS as usize {
-            levels.push(Level::NotStarted);
+        if accurate_ms.len() < WINDOW_ANSWERS as usize {
+            accurate_ms.push(None);
         }
         Judged {
-            levels,
+            accurate_ms,
             share: WINDOW_SHARE,
             last_answered: answers.iter().map(|answer| answer.answered_at).max(),
         }
     }
 
-    /// The share of the judgements at `level` or better, over the share needed, up to 1.
+    /// How close the exercise is to `level`, accurate or fluent at a speed, from 0 to 1,
+    /// which is reached: the share of the judgements that are accurate, and for a speed
+    /// also within its time, over the share needed, up to 1.
     fn toward(&self, level: Level) -> f64 {
-        let reached = self.levels.iter().filter(|other| **other >= level).count();
-        (reached as f64 / self.levels.len().max(1) as f64 / self.share).min(1.0)
+        let reached = self
+            .accurate_ms
+            .iter()
+            .flatten()
+            .filter(|&&ms_per_digit| match level {
+                Level::Fluent(speed) => ms_per_digit <= speed.ms_per_digit(),
+                _ => true,
+            })
+            .count();
+        (reached as f64 / self.accurate_ms.len().max(1) as f64 / self.share).min(1.0)
     }
 
     fn level(&self) -> Level {
         Level::achievements()
             .find(|level| self.toward(*level) >= 1.0)
-            .unwrap_or(
-                if self.levels.iter().any(|level| *level > Level::NotStarted) {
-                    Level::Learning
-                } else {
-                    Level::NotStarted
-                },
-            )
+            .unwrap_or(if self.last_answered.is_some() {
+                Level::Learning
+            } else {
+                Level::NotStarted
+            })
     }
 }
 
@@ -508,14 +527,6 @@ mod tests {
     }
 
     #[test]
-    fn speeds_are_judged_by_their_time_per_digit() {
-        assert_eq!(Speed::of(2500.0), None);
-        assert_eq!(Speed::of(1800.0), Some(Speed::Bronze));
-        assert_eq!(Speed::of(1000.0), Some(Speed::Gold));
-        assert_eq!(Speed::of(100.0), Some(Speed::Platinum));
-    }
-
-    #[test]
     fn older_students_start_with_faster_goals() {
         assert_eq!(Speed::for_age(None), Speed::Bronze);
         assert_eq!(Speed::for_age(Some(6)), Speed::Bronze);
@@ -535,39 +546,56 @@ mod tests {
     }
 
     #[test]
-    fn a_fact_needs_several_answers_with_few_mistakes() {
+    fn a_fact_has_an_accuracy_and_a_median_time() {
         let at = |ms_per_digit, mistake| Answer {
             ms_per_digit,
             mistake,
             answered_at: 0,
         };
-        assert_eq!(fact_level(&[]), Level::NotStarted);
-        assert_eq!(fact_level(&[at(500.0, false); 3]), Level::Learning);
+        assert_eq!(FactStats::of(&[]), None);
+        let three = FactStats::of(&[at(500.0, false); 3]).unwrap();
         assert_eq!(
-            fact_level(&[at(500.0, false); 4]),
-            Level::Fluent(Speed::Platinum)
+            three,
+            FactStats {
+                accuracy: 0.75,
+                ms_per_digit: 500.0
+            }
         );
+        assert!(!three.accurate());
+        assert!(FactStats::of(&[at(500.0, false); 4]).unwrap().accurate());
+        let one_wrong_of_four = [
+            at(500.0, true),
+            at(500.0, false),
+            at(500.0, false),
+            at(500.0, false),
+        ];
+        assert!(!FactStats::of(&one_wrong_of_four).unwrap().accurate());
+        // One slow answer does not set the time: the median does.
+        let one_slow = FactStats::of(&[
+            at(900.0, true),
+            at(5000.0, false),
+            at(950.0, false),
+            at(900.0, false),
+            at(980.0, false),
+        ])
+        .unwrap();
+        assert!(one_slow.accurate());
+        assert_eq!(one_slow.ms_per_digit, 950.0);
+        let even = [
+            at(800.0, false),
+            at(1000.0, false),
+            at(3000.0, false),
+            at(900.0, false),
+        ];
+        assert_eq!(FactStats::of(&even).unwrap().ms_per_digit, 950.0);
+    }
+
+    #[test]
+    fn an_exercise_whose_facts_are_accurate_but_slow_is_accurate() {
         assert_eq!(
-            fact_level(&[
-                at(500.0, true),
-                at(500.0, false),
-                at(500.0, false),
-                at(500.0, false)
-            ]),
-            Level::Learning
+            level(&from_facts(times(7, 3000.0)), "mul-times-7"),
+            Level::Accurate
         );
-        // One slow answer does not set the speed: the median does.
-        assert_eq!(
-            fact_level(&[
-                at(900.0, true),
-                at(5000.0, false),
-                at(950.0, false),
-                at(900.0, false),
-                at(980.0, false)
-            ]),
-            Level::Fluent(Speed::Gold)
-        );
-        assert_eq!(fact_level(&[at(3000.0, false); 4]), Level::Accurate);
     }
 
     #[test]
