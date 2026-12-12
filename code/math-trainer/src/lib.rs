@@ -1,6 +1,7 @@
 mod advice;
 mod chart;
 mod db;
+mod facts;
 mod gold;
 mod mastery;
 mod simulate;
@@ -1001,11 +1002,24 @@ fn next_exercise(
     Some((exercise, reason.to_string()))
 }
 
+/// How likely each fact is to be chosen for a student's next question, from their recent
+/// answers to it. The guest's practice is not recorded, so every fact is new to them.
+async fn fact_weights(db: &SqlitePool, student_id: &str) -> sqlx::Result<facts::Weights> {
+    if student_id == db::GUEST_ID {
+        return Ok(facts::Weights::default());
+    }
+    Ok(facts::Weights::new(
+        &db::recent_fact_answers(db, student_id, mastery::RECENT_ANSWERS).await?,
+        db::now_ms(),
+    ))
+}
+
 /// How well a registered student knows each exercise, from all their practice, with the
 /// best levels they have reached in each.
 async fn student_progress(db: &SqlitePool, student_id: &str) -> sqlx::Result<mastery::Progress> {
     let mut progress = mastery::progress(
-        db::recent_answers(db, student_id, mastery::RECENT_ANSWERS).await?,
+        db::recent_fact_answers(db, student_id, mastery::RECENT_ANSWERS).await?,
+        db::recent_exercise_answers(db, student_id, mastery::WINDOW_ANSWERS).await?,
         &db::practiced_exercises(db, student_id).await?,
         db::student_age(db, student_id).await?,
         db::now_ms(),
@@ -1281,114 +1295,167 @@ struct Question {
     y: u8,
 }
 
-/// A kind of question: an op and the ranges that x, y and the answer fall in.
-struct Kind {
+/// A kind of question: questions that each test one fact, or column arithmetic, which
+/// tests a fact in each column.
+enum Kind {
+    Facts(Ranges),
+    Columns(Columns),
+}
+
+/// Questions that each test one fact: an op and the ranges that x, y and the answer fall
+/// in.
+struct Ranges {
     op: Op,
     x: RangeInclusive<u8>,
     y: RangeInclusive<u8>,
     answer: RangeInclusive<u8>,
 }
 
+/// Addition or subtraction worked in columns, ones first, each column testing its own
+/// fact. Both numbers have the digits given, and so does the answer: there is no carry out
+/// of, or borrow from beyond, the last column, and no leading zero.
+struct Columns {
+    op: Op,
+    x_digits: usize,
+    y_digits: usize,
+    /// The most columns that may carry or borrow; any number when none is given.
+    max_carries: Option<usize>,
+}
+
 /// Single digits that add up to a single digit, so there is no carrying.
-const ADD_SINGLE_NO_CARRY: Kind = Kind {
+const ADD_SINGLE_NO_CARRY: Kind = Kind::Facts(Ranges {
     op: Op::Add,
     x: 0..=9,
     y: 0..=9,
     answer: 0..=9,
-};
+});
 
 /// Single digits with a single-digit difference, so it is never negative.
-const SUB_SINGLE_NO_NEG: Kind = Kind {
+const SUB_SINGLE_NO_NEG: Kind = Kind::Facts(Ranges {
     op: Op::Subtract,
     x: 0..=9,
     y: 0..=9,
     answer: 0..=9,
-};
+});
 
 /// A two-digit number plus a single digit, carrying allowed, with a two-digit sum.
-const ADD_DOUBLE_SINGLE_CARRY: Kind = Kind {
+const ADD_DOUBLE_SINGLE_CARRY: Kind = Kind::Columns(Columns {
     op: Op::Add,
-    x: 10..=99,
-    y: 0..=9,
-    answer: 10..=99,
-};
+    x_digits: 2,
+    y_digits: 1,
+    max_carries: None,
+});
 
 /// A two-digit number minus a single digit, borrowing allowed, with a two-digit difference.
-const SUB_DOUBLE_SINGLE_BORROW: Kind = Kind {
+const SUB_DOUBLE_SINGLE_BORROW: Kind = Kind::Columns(Columns {
     op: Op::Subtract,
-    x: 10..=99,
-    y: 0..=9,
-    answer: 10..=99,
-};
+    x_digits: 2,
+    y_digits: 1,
+    max_carries: None,
+});
 
-/// The times table of `n`: `n` on top times a digit from 2 to 9, or a digit from 2 to 9
-/// times `n` below, so an exercise with both asks either way round with equal chance.
-/// Times 0 and times 1 are left out as too easy to practice on their own.
+/// The times table of `n`: `n` times a digit from 2 to 9, either way round. Times 0 and
+/// times 1 are left out as too easy to practice on their own.
 const fn times_table(n: u8) -> [Kind; 2] {
     [
-        Kind {
+        Kind::Facts(Ranges {
             op: Op::Multiply,
             x: n..=n,
             y: 2..=9,
             answer: 0..=u8::MAX,
-        },
-        Kind {
+        }),
+        Kind::Facts(Ranges {
             op: Op::Multiply,
             x: 2..=9,
             y: n..=n,
             answer: 0..=u8::MAX,
-        },
+        }),
     ]
 }
 
 /// The times tables of 2 through 12, mixed, either way round, including times 0 and times 1.
 const MUL_TABLES_RANDOM: [Kind; 2] = [
-    Kind {
+    Kind::Facts(Ranges {
         op: Op::Multiply,
         x: 2..=12,
         y: 0..=9,
         answer: 0..=u8::MAX,
-    },
-    Kind {
+    }),
+    Kind::Facts(Ranges {
         op: Op::Multiply,
         x: 0..=9,
         y: 2..=12,
         answer: 0..=u8::MAX,
-    },
+    }),
 ];
 
 /// Division by `n`: a multiple of `n` divided by `n`, with an answer from 2 to 9, the
 /// reverse of [`times_table`]`(n)`.
 const fn divide_by(n: u8) -> Kind {
-    Kind {
+    Kind::Facts(Ranges {
         op: Op::Divide,
         x: 2 * n..=9 * n,
         y: n..=n,
         answer: 2..=9,
-    }
+    })
 }
 
 /// Division facts for the times tables of 2 through 12, mixed: the reverse of every
 /// [`MUL_TABLES_RANDOM`] question, including dividing by 1 and answers of 0 and 1.
 const DIV_TABLES_RANDOM: [Kind; 2] = [
     // Divided by the table's number, such as 56 ÷ 7 = 8 or 0 ÷ 7 = 0.
-    Kind {
+    Kind::Facts(Ranges {
         op: Op::Divide,
         x: 0..=108,
         y: 2..=12,
         answer: 0..=9,
-    },
+    }),
     // Divided by the other number, such as 56 ÷ 8 = 7 or 7 ÷ 1 = 7.
-    Kind {
+    Kind::Facts(Ranges {
         op: Op::Divide,
         x: 0..=108,
         y: 1..=9,
         answer: 2..=12,
-    },
+    }),
 ];
 
 impl Kind {
     /// The answer to `x op y`, if the question is of this kind.
+    fn answer(&self, op: Op, x: u8, y: u8) -> Option<u8> {
+        match self {
+            Kind::Facts(ranges) => ranges.answer(op, x, y),
+            Kind::Columns(columns) => columns.answer(op, x, y),
+        }
+    }
+
+    /// Every question of this kind, as its x and y.
+    fn questions(&self) -> Vec<(u8, u8)> {
+        let (op, xs, ys) = match self {
+            Kind::Facts(ranges) => (ranges.op, ranges.x.clone(), ranges.y.clone()),
+            Kind::Columns(columns) => (columns.op, 0..=u8::MAX, 0..=u8::MAX),
+        };
+        xs.flat_map(|x| ys.clone().map(move |y| (x, y)))
+            .filter(|&(x, y)| self.answer(op, x, y).is_some())
+            .collect()
+    }
+
+    fn op(&self) -> Op {
+        match self {
+            Kind::Facts(ranges) => ranges.op,
+            Kind::Columns(columns) => columns.op,
+        }
+    }
+
+    /// Makes a question of this kind, choosing the facts it tests by their `weights`.
+    fn question(&self, weights: &facts::Weights) -> Question {
+        match self {
+            Kind::Facts(ranges) => ranges.question(weights),
+            Kind::Columns(columns) => columns.question(weights),
+        }
+    }
+}
+
+impl Ranges {
     fn answer(&self, op: Op, x: u8, y: u8) -> Option<u8> {
         if op != self.op || !self.x.contains(&x) || !self.y.contains(&y) {
             return None;
@@ -1396,23 +1463,95 @@ impl Kind {
         op.apply(x, y).filter(|answer| self.answer.contains(answer))
     }
 
-    /// Picks a random question of this kind.
-    fn random_question(&self) -> Question {
+    /// Chooses a fact by its weight from those this kind asks, then which way round to ask
+    /// it, if there is a choice, with equal chance.
+    fn question(&self, weights: &facts::Weights) -> Question {
+        let options: Vec<(facts::Fact, (u8, u8))> = self
+            .x
+            .clone()
+            .flat_map(|x| self.y.clone().map(move |y| (x, y)))
+            .filter(|&(x, y)| self.answer(self.op, x, y).is_some())
+            .filter_map(|(x, y)| {
+                let tested = facts::tested(self.op, x, y);
+                tested.first().map(|tested| (tested.fact, (x, y)))
+            })
+            .collect();
+        let (_, (x, y)) = weights
+            .choose(&options)
+            .expect("every kind of question tests facts");
+        Question { op: self.op, x, y }
+    }
+}
+
+impl Columns {
+    fn answer(&self, op: Op, x: u8, y: u8) -> Option<u8> {
+        let has_digits = |n: u8, digits: usize| {
+            facts::digit_count(n) == digits && (digits == 1 || facts::digit(n, digits - 1) > 0)
+        };
+        if op != self.op || !has_digits(x, self.x_digits) || !has_digits(y, self.y_digits) {
+            return None;
+        }
+        let columns = facts::columns(op, x, y);
+        let carries = columns.iter().filter(|(_, carries)| *carries).count();
+        if columns.len() != self.x_digits || self.max_carries.is_some_and(|most| carries > most) {
+            return None;
+        }
+        op.apply(x, y)
+            .filter(|answer| facts::digit_count(*answer) == self.x_digits)
+    }
+
+    /// The digits a number with `digits` digits can have at `place`: none beyond them, and
+    /// no leading zero.
+    fn digit_range(digits: usize, place: usize) -> RangeInclusive<u8> {
+        if place >= digits {
+            0..=0
+        } else if place == digits - 1 && digits > 1 {
+            1..=9
+        } else {
+            0..=9
+        }
+    }
+
+    /// Chooses the fact for each column by its weight, ones first, from those the column
+    /// can have given the carry from the column before, then which digit goes on top, if
+    /// there is a choice, with equal chance.
+    fn question(&self, weights: &facts::Weights) -> Question {
         loop {
-            let x = rand::random_range(self.x.clone());
-            let y = rand::random_range(self.y.clone());
-            if self.answer(self.op, x, y).is_some() {
+            let (mut x, mut y, mut carry, mut carries) = (0u8, 0u8, false, 0);
+            let mut complete = true;
+            for place in 0..self.x_digits {
+                let last = place == self.x_digits - 1;
+                let options: Vec<(facts::Fact, (u8, u8, bool))> =
+                    Columns::digit_range(self.x_digits, place)
+                        .flat_map(|xd| {
+                            Columns::digit_range(self.y_digits, place).map(move |yd| (xd, yd))
+                        })
+                        .filter_map(|(xd, yd)| {
+                            let (fact, out) = facts::column(self.op, xd, yd, carry);
+                            let too_many = self
+                                .max_carries
+                                .is_some_and(|most| carries + usize::from(out) > most);
+                            let leading_zero = last && self.x_digits > 1 && fact.value() % 10 == 0;
+                            (!(too_many || (last && out) || leading_zero))
+                                .then_some((fact, (xd, yd, out)))
+                        })
+                        .collect();
+                let Some((_, (xd, yd, out))) = weights.choose(&options) else {
+                    complete = false;
+                    break;
+                };
+                let scale = 10u8.pow(place as u32);
+                x += xd * scale;
+                y += yd * scale;
+                carry = out;
+                carries += usize::from(out);
+            }
+            if complete && self.answer(self.op, x, y).is_some() {
                 return Question { op: self.op, x, y };
             }
         }
     }
 }
-
-/// The chance that a question with the same answer as the question before it is
-/// discarded for another. This covers asking the same question again, swapping its x
-/// and y (3 × 4 after 4 × 3), and other questions that share its answer (2 + 5 after
-/// 6 + 1).
-const DISCARD_SAME_ANSWER: f64 = 0.8;
 
 /// An area of arithmetic that exercises practice, such as addition. The skills page lists
 /// them, and each skill's page lists its exercises.
@@ -1751,24 +1890,42 @@ impl Exercise {
         }
     }
 
-    /// Picks a random question of one of the exercise's kinds.
-    fn random_question(&self) -> Question {
-        self.kinds[rand::random_range(0..self.kinds.len())].random_question()
-    }
-
-    /// Picks the question to ask after `previous`. A question with the same answer as
-    /// `previous` is often discarded for another (see [`DISCARD_SAME_ANSWER`]), so
-    /// consecutive questions rarely share an answer.
-    fn next_question(&self, previous: Question) -> Question {
-        let previous_answer = self.answer(previous.op, previous.x, previous.y);
+    /// Picks the question to ask after `previous`, if any: one of the exercise's kinds with
+    /// equal chance, then the facts it tests by their `weights`. The same question is never
+    /// asked twice in a row.
+    fn next_question(&self, previous: Option<Question>, weights: &facts::Weights) -> Question {
         loop {
-            let question = self.random_question();
-            let same_answer = previous_answer.is_some()
-                && self.answer(question.op, question.x, question.y) == previous_answer;
-            if !(same_answer && rand::random_bool(DISCARD_SAME_ANSWER)) {
+            let question = self.kinds[rand::random_range(0..self.kinds.len())].question(weights);
+            if Some(question) != previous {
                 return question;
             }
         }
+    }
+
+    /// Whether some of the exercise's questions test more than one fact, which makes too
+    /// many questions to judge it fact by fact.
+    fn tests_several_facts(&self) -> bool {
+        self.kinds
+            .iter()
+            .any(|kind| matches!(kind, Kind::Columns(columns) if columns.x_digits > 1))
+    }
+
+    /// The different facts the exercise's questions test, each once, in order.
+    fn facts(&self) -> Vec<facts::Fact> {
+        let mut facts: Vec<facts::Fact> = self
+            .kinds
+            .iter()
+            .flat_map(|kind| {
+                let op = kind.op();
+                kind.questions()
+                    .into_iter()
+                    .flat_map(move |(x, y)| facts::tested(op, x, y))
+                    .map(|tested| tested.fact)
+            })
+            .collect();
+        facts.sort();
+        facts.dedup();
+        facts
     }
 
     /// The answer to `x op y`, if the question is of one of the exercise's kinds.
@@ -1875,7 +2032,8 @@ async fn exercise(
     } else {
         Some(challenge(&student_progress(&db, &student.id).await?, exercise))
     };
-    let Question { op, x, y } = exercise.random_question();
+    let weights = fact_weights(&db, &student.id).await?;
+    let Question { op, x, y } = exercise.next_question(None, &weights);
     let digits = exercise
         .answer(op, x, y)
         .map_or(1, |answer| answer.to_string().len());
@@ -2122,6 +2280,7 @@ const EXERCISE_SUMMARY_ID: &str = "exercise-summary";
 fn exercise_summary(
     exercise: &Exercise,
     answers: &[db::SessionAnswer],
+    facts: &[db::SessionFact],
     goal: mastery::Speed,
     levels: &[(mastery::Level, i64)],
 ) -> Markup {
@@ -2187,50 +2346,38 @@ fn exercise_summary(
                 div { dt { "Practice time" } dd { (practice_time(total_practice_ms.round() as i64)) } }
                 div { dt { "Digits per second" } dd { (format!("{speed:.2}")) } }
             }
-            (work_on_view(exercise, answers, goal))
+            (work_on_view(exercise, facts, goal))
         }
     }
 }
 
 /// The facts a completed exercise's answers show need work, under the most specific
-/// exercises that practice them: those answered with a mistake, or slower on average than
-/// the student's speed `goal`. Knowing a fact in a focused exercise does not mean recalling
-/// it in a mix, so a mixed exercise's weak facts lead to focused practice; a focused
-/// exercise's lead back to itself. Empty when there are none.
-fn work_on_view(
-    exercise: &Exercise,
-    answers: &[db::SessionAnswer],
-    goal: mastery::Speed,
-) -> Markup {
-    /// A fact as first asked in the exercise, with totals over its answers.
-    struct Asked {
-        key: mastery::FactKey,
-        question: (Op, u8, u8),
+/// exercises that practice them: those tested with a mistake, or slower on average than
+/// the student's speed `goal`, given the `tested` facts of each answer. Empty when there are
+/// none.
+fn work_on_view(exercise: &Exercise, tested: &[db::SessionFact], goal: mastery::Speed) -> Markup {
+    /// A fact tested in the exercise, with totals over the answers that tested it.
+    struct Totals {
+        fact: facts::Fact,
         mistakes: u32,
         total_ms_per_digit: f64,
         answers: u32,
     }
-    impl Asked {
+    impl Totals {
         fn mean_ms_per_digit(&self) -> f64 {
             self.total_ms_per_digit / f64::from(self.answers)
         }
     }
-    let mut facts: Vec<Asked> = Vec::new();
-    for answer in answers {
-        let (Some(op), Ok(x), Ok(y)) = (
-            Op::from_signal(&answer.op),
-            u8::try_from(answer.x),
-            u8::try_from(answer.y),
-        ) else {
+    let mut facts: Vec<Totals> = Vec::new();
+    for answer in tested {
+        let Some(fact) = facts::Fact::from_slug(&answer.fact) else {
             continue;
         };
-        let key = mastery::fact_key(op, x, y);
-        let index = match facts.iter().position(|fact| fact.key == key) {
+        let index = match facts.iter().position(|totals| totals.fact == fact) {
             Some(index) => index,
             None => {
-                facts.push(Asked {
-                    key,
-                    question: (op, x, y),
+                facts.push(Totals {
+                    fact,
                     mistakes: 0,
                     total_ms_per_digit: 0.0,
                     answers: 0,
@@ -2238,13 +2385,10 @@ fn work_on_view(
                 facts.len() - 1
             }
         };
-        // Up to the practice time an answer can credit, so a pause does not make a fact
-        // look slow.
-        let digits = answer.answer.to_string().len() as f64;
-        let fact = &mut facts[index];
-        fact.mistakes += u32::from(answer.mistake);
-        fact.total_ms_per_digit += (answer.elapsed_ms / digits).min(MAX_PRACTICE_PER_DIGIT_MS);
-        fact.answers += 1;
+        let totals = &mut facts[index];
+        totals.mistakes += u32::from(answer.mistake);
+        totals.total_ms_per_digit += answer.ms_per_digit;
+        totals.answers += 1;
     }
     facts.retain(|fact| fact.mistakes > 0 || fact.mean_ms_per_digit() > goal.ms_per_digit());
     // Most mistakes first, then slowest.
@@ -2253,7 +2397,7 @@ fn work_on_view(
             .cmp(&a.mistakes)
             .then(b.mean_ms_per_digit().total_cmp(&a.mean_ms_per_digit()))
     });
-    let asked: Vec<(Op, u8, u8)> = facts.iter().map(|fact| fact.question).collect();
+    let asked: Vec<facts::Fact> = facts.iter().map(|totals| totals.fact).collect();
     let groups = advice::exercises_for(&asked);
     if groups.is_empty() {
         return html! {};
@@ -2506,23 +2650,30 @@ async fn exercise_key(
         Some(session_id) if finished => {
             let goal = student_progress(&db, &student.id).await?.goal;
             let answers = db::session_answers(&db, session_id).await?;
+            let facts = db::session_facts(&db, session_id).await?;
             let levels: Vec<(mastery::Level, i64)> = db::session_levels(&db, session_id)
                 .await?
                 .into_iter()
                 .filter_map(|(level, gold)| Some((mastery::Level::from_class(&level)?, gold)))
                 .collect();
-            Some(exercise_summary(exercise, &answers, goal, &levels).into_string())
+            Some(exercise_summary(exercise, &answers, &facts, goal, &levels).into_string())
         }
         _ => None,
     };
-    // The question after this one, if this key press ends it without ending the exercise.
+    // The question after this one, if this key press ends it without ending the exercise,
+    // choosing its facts from the student's answers so far, this one included.
+    let weights = if (complete || failed) && !finished {
+        fact_weights(&db, &student.id).await?
+    } else {
+        facts::Weights::default()
+    };
     let next = (!finished).then(|| {
         let previous = Question {
             op: state.op,
             x: state.x,
             y: state.y,
         };
-        let Question { op, x, y } = exercise.next_question(previous);
+        let Question { op, x, y } = exercise.next_question(Some(previous), &weights);
         let digits = exercise
             .answer(op, x, y)
             .map_or(1, |answer| answer.to_string().len());
@@ -2978,6 +3129,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(wrong_keys, 2);
+        // Both wrong keys count as one mistake on 8 × 7.
+        let facts: Vec<(String, bool)> = sqlx::query_as("SELECT fact, mistake FROM answer_facts")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(facts, [("multiply_8_7".to_string(), true)]);
 
         // A failed question takes no more keys.
         let mut after = key_press(Some(1), "5", "6", true);
@@ -2990,6 +3147,52 @@ mod tests {
 
     fn signed_in(id: &str) -> CookieJar {
         CookieJar::new().add(Cookie::new(STUDENT_COOKIE, id.to_string()))
+    }
+
+    #[tokio::test]
+    async fn a_wrong_key_counts_against_the_fact_of_its_column() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        // 47 + 5 = 52 is typed ones first: the 2 is right, then a wrong key for the 5.
+        let press = |session, answer: &str, key: &str, mistake| {
+            let mut signals = key_press(session, answer, key, mistake);
+            signals.0.op = Op::Add;
+            signals.0.x = 47;
+            signals.0.y = 5;
+            signals
+        };
+        let send = |signals| {
+            exercise_key(
+                State(db.clone()),
+                signed_in("erin"),
+                Path("add-double-single-carry".to_string()),
+                signals,
+            )
+        };
+        let response = send(press(None, "2", "4", false))
+            .await
+            .unwrap_or_else(|err| panic!("{:#}", err.0));
+        assert_eq!(response.status(), StatusCode::OK);
+        let session: i64 = sqlx::query_scalar("SELECT id FROM practice_sessions")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        send(press(Some(session), "2", "5", true))
+            .await
+            .unwrap_or_else(|err| panic!("{:#}", err.0));
+        let facts: Vec<(String, bool)> = db::session_facts(&db, session)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|fact| (fact.fact, fact.mistake))
+            .collect();
+        assert_eq!(
+            facts,
+            [
+                ("add_7_5".to_string(), false),
+                ("add_carry_one_4_0".to_string(), true),
+            ]
+        );
     }
 
     async fn press(db: &SqlitePool, jar: CookieJar, signals: ReadSignals<KeyPress>) -> StatusCode {
@@ -3345,26 +3548,13 @@ mod tests {
         assert_eq!(mean_time(&totals), "1.2 s");
     }
 
-    fn session_answer(
-        op: &str,
-        x: i64,
-        y: i64,
-        elapsed_ms: f64,
-        mistake: bool,
-    ) -> db::SessionAnswer {
-        let answer = Op::from_signal(op)
-            .and_then(|op| op.apply(x as u8, y as u8))
-            .unwrap();
-        db::SessionAnswer {
-            question_number: 1,
-            op: op.to_string(),
-            x,
-            y,
-            answer: answer.into(),
-            elapsed_ms,
+    /// The one fact `x op y` tests, as a session's answer tested it.
+    fn session_fact(op: Op, x: u8, y: u8, elapsed_ms: f64, mistake: bool) -> db::SessionFact {
+        let tested = &facts::tested(op, x, y)[0];
+        db::SessionFact {
+            fact: tested.fact.slug(),
             mistake,
-            failed: false,
-            gold: 1,
+            ms_per_digit: elapsed_ms / tested.digits.len() as f64,
         }
     }
 
@@ -3372,28 +3562,28 @@ mod tests {
     fn a_mixed_exercise_sends_its_weak_facts_to_focused_exercises() {
         let mixed = find_exercise("mul-random").unwrap();
         let answers = [
-            session_answer("*", 8, 7, 800.0, true),
-            session_answer("*", 3, 4, 900.0, false),
+            session_fact(Op::Multiply, 8, 7, 800.0, true),
+            session_fact(Op::Multiply, 3, 4, 900.0, false),
             // Slower than Gold's second per digit, though right.
-            session_answer("*", 6, 7, 2400.0, false),
+            session_fact(Op::Multiply, 6, 7, 2400.0, false),
             // 1.5 seconds for each of its two digits.
-            session_answer("*", 9, 3, 3000.0, false),
+            session_fact(Op::Multiply, 9, 3, 3000.0, false),
         ];
         let summary = work_on_view(mixed, &answers, mastery::Speed::Gold).into_string();
         assert!(summary.contains("Practice them on their own"), "{summary}");
         assert!(summary.contains(r#"href="mul-times-7""#), "{summary}");
-        assert!(summary.contains("8 × 7, 6 × 7"), "{summary}");
+        assert!(summary.contains("8 × 7, 7 × 6"), "{summary}");
         // Times 3 and times 9 both have 9 × 3; the first listed wins.
         assert!(summary.contains(r#"href="mul-times-3""#), "{summary}");
-        assert!(!summary.contains("3 × 4"), "{summary}");
+        assert!(!summary.contains("4 × 3"), "{summary}");
 
         // The same facts at a Bronze goal: only the mistake needs work.
         let summary = work_on_view(mixed, &answers, mastery::Speed::Bronze).into_string();
         assert!(summary.contains("8 × 7"), "{summary}");
-        assert!(!summary.contains("6 × 7"), "{summary}");
+        assert!(!summary.contains("7 × 6"), "{summary}");
 
         // Nothing to work on shows nothing.
-        let clean = [session_answer("*", 3, 4, 900.0, false)];
+        let clean = [session_fact(Op::Multiply, 3, 4, 900.0, false)];
         assert!(
             work_on_view(mixed, &clean, mastery::Speed::Gold)
                 .into_string()
@@ -3404,7 +3594,7 @@ mod tests {
     #[test]
     fn a_focused_exercise_sends_its_weak_facts_back_to_itself() {
         let times_7 = find_exercise("mul-times-7").unwrap();
-        let answers = [session_answer("*", 7, 8, 800.0, true)];
+        let answers = [session_fact(Op::Multiply, 7, 8, 800.0, true)];
         let summary = work_on_view(times_7, &answers, mastery::Speed::Gold).into_string();
         assert!(
             summary.contains("Practice this exercise again"),
@@ -3502,9 +3692,11 @@ mod tests {
         let practice = Practice {
             questions: Some(100),
             days_ago: 0,
-            minutes_ago: 0,
+            // Earlier than the slow practice below, whose answers are then the newest.
+            minutes_ago: 30,
             mistake_rate: 0.0,
-            seconds_per_digit: 0.6,
+            // Every answer within Platinum's time, even the slowest at 1.5 times this.
+            seconds_per_digit: 0.4,
             slow_facts: Vec::new(),
             missed_facts: Vec::new(),
         };
@@ -3548,6 +3740,7 @@ mod tests {
         // sets the pay.
         let slow = Practice {
             questions: Some(60),
+            minutes_ago: 0,
             seconds_per_digit: 4.0,
             ..practice
         };
@@ -3566,7 +3759,7 @@ mod tests {
             (mastery::Level::Accurate, 1000),
             (mastery::Level::Fluent(mastery::Speed::Silver), 0),
         ];
-        let summary = exercise_summary(exercise, &[], mastery::Speed::Bronze, &levels).into_string();
+        let summary = exercise_summary(exercise, &[], &[], mastery::Speed::Bronze, &levels).into_string();
         assert!(
             summary.contains(r#"<strong>Accurate</strong> reached! <span class="level-award">+1000 gold</span>"#),
             "{summary}"
@@ -3690,10 +3883,11 @@ mod tests {
     }
 
     #[test]
-    fn random_questions_are_of_their_exercises_kinds() {
+    fn questions_are_of_their_exercises_kinds() {
+        let weights = facts::Weights::default();
         for exercise in ALL_EXERCISES {
             for _ in 0..1000 {
-                let Question { op, x, y } = exercise.random_question();
+                let Question { op, x, y } = exercise.next_question(None, &weights);
                 assert!(
                     exercise.answer(op, x, y).is_some(),
                     "{}: {x} {} {y}",
@@ -3705,35 +3899,78 @@ mod tests {
     }
 
     #[test]
-    fn questions_rarely_share_the_previous_answer() {
-        // Adding single digits without carrying has 55 questions with only 10 answers,
-        // so about 1 in 8 random questions would share the answer of the one before.
-        // Discarding 80% of those brings that to about 1 in 35.
-        let exercise = find_exercise("add-single-no-carry").unwrap();
-        let answer = |q: Question| exercise.answer(q.op, q.x, q.y).unwrap();
-        let mut previous = exercise.random_question();
-        let mut same = 0;
+    fn the_same_question_is_never_asked_twice_in_a_row() {
+        let weights = facts::Weights::default();
+        let exercise = find_exercise("div-by-7").unwrap();
+        let mut previous = exercise.next_question(None, &weights);
         for _ in 0..10_000 {
-            let question = exercise.next_question(previous);
-            same += usize::from(answer(question) == answer(previous));
+            let question = exercise.next_question(Some(previous), &weights);
+            assert_ne!(question, previous);
             previous = question;
         }
-        assert!(same < 500, "{same} shared answers in 10000 questions");
     }
 
     #[test]
-    fn repeated_questions_are_rare() {
-        // Dividing by 7 has 11 questions, so about 1 in 11 random questions would repeat
-        // the one before. Discarding 80% of repeats brings that to about 1 in 50.
-        let exercise = find_exercise("div-by-7").unwrap();
-        let mut previous = exercise.random_question();
-        let mut repeats = 0;
-        for _ in 0..10_000 {
-            let question = exercise.next_question(previous);
-            repeats += usize::from(question == previous);
-            previous = question;
+    fn facts_are_asked_either_way_round() {
+        let weights = facts::Weights::default();
+        let exercise = find_exercise("mul-times-7").unwrap();
+        let questions: Vec<Question> = (0..1000)
+            .map(|_| exercise.next_question(None, &weights))
+            .collect();
+        assert!(questions.iter().any(|q| (q.x, q.y) == (7, 8)));
+        assert!(questions.iter().any(|q| (q.x, q.y) == (8, 7)));
+    }
+
+    #[test]
+    fn questions_favor_facts_not_yet_answered() {
+        let exercise = find_exercise("add-single-no-carry").unwrap();
+        let unanswered = facts::Fact::add(4, 5, false);
+        // Every fact answered well five times, but one.
+        let recent: Vec<db::RecentFactAnswer> = mastery::facts_of(exercise)
+            .iter()
+            .filter(|&&fact| fact != unanswered)
+            .flat_map(|fact| {
+                (0..5).map(|_| db::RecentFactAnswer {
+                    fact: fact.slug(),
+                    ms_per_digit: 1000.0,
+                    mistake: false,
+                    answered_at: db::now_ms(),
+                })
+            })
+            .collect();
+        let weights = facts::Weights::new(&recent, db::now_ms());
+        let asked = (0..3000)
+            .filter(|_| {
+                let q = exercise.next_question(None, &weights);
+                facts::tested(q.op, q.x, q.y)[0].fact == unanswered
+            })
+            .count();
+        // 1 fact in 30 would be asked about 100 times in 3000 at random; a new fact is
+        // 37 times as likely as each of the other 29.
+        assert!(asked > 1400, "{asked} of 3000");
+    }
+
+    #[test]
+    fn column_questions_keep_to_the_carries_they_allow() {
+        let weights = facts::Weights::default();
+        for (most, op) in [(0, Op::Add), (1, Op::Add), (0, Op::Subtract)] {
+            let kind = Columns {
+                op,
+                x_digits: 2,
+                y_digits: 2,
+                max_carries: Some(most),
+            };
+            for _ in 0..1000 {
+                let Question { x, y, .. } = kind.question(&weights);
+                let carries = facts::columns(op, x, y)
+                    .iter()
+                    .filter(|(_, carries)| *carries)
+                    .count();
+                assert!(carries <= most, "{x} {} {y}", op.signal());
+                assert!((10..=99).contains(&x) && (10..=99).contains(&y));
+                assert!(kind.answer(op, x, y).is_some());
+            }
         }
-        assert!(repeats < 400, "{repeats} repeats in 10000 questions");
     }
 
     #[test]
@@ -3770,10 +4007,11 @@ mod tests {
 
     #[test]
     fn only_random_multiplication_has_times_0_and_1() {
-        for [on_top, below] in (2..=12).map(times_table) {
+        for n in 2..=12 {
+            let [on_top, below] = times_table(n);
             for small in [0, 1] {
-                assert_eq!(on_top.answer(Op::Multiply, *on_top.x.start(), small), None);
-                assert_eq!(below.answer(Op::Multiply, small, *below.y.start()), None);
+                assert_eq!(on_top.answer(Op::Multiply, n, small), None);
+                assert_eq!(below.answer(Op::Multiply, small, n), None);
             }
         }
         let [on_top, below] = MUL_TABLES_RANDOM;

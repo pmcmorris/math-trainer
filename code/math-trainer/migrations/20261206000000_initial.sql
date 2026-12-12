@@ -1,8 +1,8 @@
--- Initial schema: students, their practice sessions, every answer and wrong key they
--- produce, gold awarded to them, and what they buy in the store. Statistics such as
--- accuracy, speed, practice time and gold balance are derived from these rows rather
--- than stored; only each student's pace in each exercise, a rolling average, and the
--- levels they have reached in it are kept.
+-- Initial schema: students, their practice sessions, every answer, the facts it tested
+-- and the wrong keys they produce, gold awarded to them, and what they buy in the store.
+-- Statistics such as accuracy, speed, practice time and gold balance are derived from
+-- these rows rather than stored; only each student's pace in each exercise, a rolling
+-- average, and the levels they have reached in it are kept.
 --
 -- Conventions:
 -- - Times are INTEGER Unix milliseconds (UTC).
@@ -70,6 +70,25 @@ CREATE TABLE answers (
 
 -- Supports per-fact statistics, such as speed and accuracy on 7 × 8.
 CREATE INDEX answers_fact ON answers (op, x, y);
+
+-- The facts each answer tested, such as 3 + 2 or 7 × 8, so a student's facts are tracked
+-- whichever exercise asks them. A column of an addition or subtraction tests its own fact
+-- through its digit of the answer, ones first, such as 6 + 5 then 2 + 1 with 1 carried
+-- for 15 + 26; a multiplication or division in the 12 × 12 table tests one fact through
+-- the whole answer.
+CREATE TABLE answer_facts (
+    answer_id INTEGER NOT NULL REFERENCES answers (id) ON DELETE CASCADE,
+    -- The fact's place among the answer's facts, counting from 0: its column, ones first,
+    -- for column arithmetic.
+    position INTEGER NOT NULL CHECK (position >= 0),
+    -- The fact's name, such as `add_3_2`, `add_carry_one_3_2` or `multiply_12_7`, with the
+    -- larger number first where order does not change the answer.
+    fact TEXT NOT NULL,
+    -- Whether a wrong key was pressed on a digit that shows the fact. Several wrong keys on
+    -- a fact's digits count as one mistake.
+    mistake INTEGER NOT NULL CHECK (mistake IN (0, 1)),
+    PRIMARY KEY (answer_id, position)
+) STRICT;
 
 -- A wrong printable key pressed while answering a question. Kept separately from
 -- answers because it can happen several times per question, and because questions

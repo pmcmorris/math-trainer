@@ -313,7 +313,12 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>, at: i64) ->
     .bind(at)
     .execute(&mut *tx)
     .await?;
+    let inserted_id = inserted.last_insert_rowid();
     let inserted = inserted.rows_affected() == 1;
+    if inserted {
+        let answer_id = inserted_id;
+        record_facts(&mut tx, answer_id, answered).await?;
+    }
     let credited = if inserted {
         practice_ms.round() as i64
     } else {
@@ -342,6 +347,47 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>, at: i64) ->
     .execute(&mut *tx)
     .await?;
     tx.commit().await
+}
+
+/// Records the facts a newly recorded answer tested, with whether each had a mistake: a
+/// wrong key on one of its digits, as the question's recorded wrong keys show. A failed
+/// question tests only the facts up to the digit it was failed on.
+async fn record_facts(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    answer_id: i64,
+    answered: &Answered<'_>,
+) -> sqlx::Result<()> {
+    let asked = &answered.question;
+    let Some(op) = crate::Op::from_signal(asked.op) else {
+        return Ok(());
+    };
+    let wrong: Vec<i64> = sqlx::query_scalar(
+        "SELECT length(typed) FROM wrong_keys WHERE session_id = ? AND question_number = ?",
+    )
+    .bind(asked.session_id)
+    .bind(asked.question_number)
+    .fetch_all(&mut **tx)
+    .await?;
+    let wrong: Vec<usize> = wrong.into_iter().map(|digit| digit as usize).collect();
+    // The key that failed a question is its last wrong key.
+    let reached = if answered.failed {
+        wrong.iter().max().copied()
+    } else {
+        None
+    };
+    let results = crate::facts::results(op, asked.x, asked.y, &wrong, answered.mistake, reached);
+    for (position, (fact, mistake)) in results.into_iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO answer_facts (answer_id, position, fact, mistake) VALUES (?, ?, ?, ?)",
+        )
+        .bind(answer_id)
+        .bind(position as i64)
+        .bind(fact.slug())
+        .bind(mistake)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
 }
 
 /// Records a wrong key pressed at time `at` while answering a question.
@@ -737,51 +783,76 @@ pub async fn session_answers(db: &SqlitePool, session_id: i64) -> sqlx::Result<V
     .await
 }
 
-/// Totals for one fact, such as 7 × 8, over a student's answers to it.
+/// Milliseconds an answer took for each digit, up to the practice time it can credit, so a
+/// student who looks away does not mark a fact as slow; that most for a failed answer.
+/// Takes the most as its parameter `?3`; [`session_facts`] repeats it with `?2`.
+macro_rules! ms_per_digit_sql {
+    () => {
+        "CASE WHEN a.failed = 1 THEN ?3 \
+             ELSE MIN(a.elapsed_ms / length(CAST(a.answer AS TEXT)), ?3) END"
+    };
+}
+
+/// Totals for one fact, such as 7 × 8, over a student's answers that tested it.
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
 pub struct FactTotals {
-    /// The op's ASCII value: `+`, `-`, `*` or `/`.
-    pub op: String,
-    /// The smaller number first for addition and multiplication, where 8 × 7 is the same
-    /// fact as 7 × 8; otherwise as asked.
-    pub x: i64,
-    pub y: i64,
-    /// Times the fact was answered.
+    /// The fact's name (see `facts::Fact::slug`).
+    pub fact: String,
+    /// Times the fact was tested.
     pub answers: i64,
-    /// Answers with a wrong key.
+    /// Times it was tested with a wrong key on its digits.
     pub mistakes: i64,
-    /// Mean milliseconds to answer for each digit of the answer, which compares facts with
-    /// answers of different lengths. Each answer counts as at most the practice time it
-    /// can credit, so a student who looks away does not mark a fact as slow; a failed
-    /// answer counts as that most.
+    /// Mean milliseconds of the answers that tested it, for each digit of the answer, which
+    /// compares facts with answers of different lengths; see [`ms_per_digit_sql`].
     pub mean_ms_per_digit: f64,
 }
 
-/// A student's totals for each fact they answered in the sessions started at or after
-/// `since`, in Unix milliseconds.
+/// A student's totals for each fact they were tested on in the sessions started at or
+/// after `since`, in Unix milliseconds, in order of their names.
 pub async fn fact_totals(
     db: &SqlitePool,
     student_id: &str,
     since: i64,
 ) -> sqlx::Result<Vec<FactTotals>> {
-    sqlx::query_as(
-        "SELECT a.op, \
-             CASE WHEN a.op IN ('+', '*') THEN MIN(a.x, a.y) ELSE a.x END AS x, \
-             CASE WHEN a.op IN ('+', '*') THEN MAX(a.x, a.y) ELSE a.y END AS y, \
-             COUNT(*) AS answers, \
-             SUM(a.mistake) AS mistakes, \
-             AVG(CASE WHEN a.failed = 1 THEN ?3 \
-                 ELSE MIN(a.elapsed_ms / length(CAST(a.answer AS TEXT)), ?3) END) \
-                 AS mean_ms_per_digit \
-         FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
+    sqlx::query_as(concat!(
+        "SELECT f.fact, COUNT(*) AS answers, SUM(f.mistake) AS mistakes, \
+             AVG(",
+        ms_per_digit_sql!(),
+        ") AS mean_ms_per_digit \
+         FROM answer_facts f \
+         JOIN answers a ON a.id = f.answer_id \
+         JOIN practice_sessions s ON s.id = a.session_id \
          WHERE s.student_id = ?1 AND s.started_at >= ?2 \
-         GROUP BY a.op, \
-             CASE WHEN a.op IN ('+', '*') THEN MIN(a.x, a.y) ELSE a.x END, \
-             CASE WHEN a.op IN ('+', '*') THEN MAX(a.x, a.y) ELSE a.y END \
-         ORDER BY 1, 2, 3",
-    )
+         GROUP BY f.fact ORDER BY f.fact",
+    ))
     .bind(student_id)
     .bind(since)
+    .bind(crate::MAX_PRACTICE_PER_DIGIT_MS)
+    .fetch_all(db)
+    .await
+}
+
+/// One fact a practice session's answers tested, in the order they were asked.
+#[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
+pub struct SessionFact {
+    pub fact: String,
+    pub mistake: bool,
+    /// Milliseconds the answer took for each digit; see [`ms_per_digit_sql`].
+    pub ms_per_digit: f64,
+}
+
+/// The facts a practice session's answers tested, in the order they were asked.
+pub async fn session_facts(db: &SqlitePool, session_id: i64) -> sqlx::Result<Vec<SessionFact>> {
+    sqlx::query_as(
+        "SELECT f.fact, f.mistake, \
+             CASE WHEN a.failed = 1 THEN ?2 \
+                 ELSE MIN(a.elapsed_ms / length(CAST(a.answer AS TEXT)), ?2) END \
+                 AS ms_per_digit \
+         FROM answer_facts f JOIN answers a ON a.id = f.answer_id \
+         WHERE a.session_id = ?1 \
+         ORDER BY a.question_number, f.position",
+    )
+    .bind(session_id)
     .bind(crate::MAX_PRACTICE_PER_DIGIT_MS)
     .fetch_all(db)
     .await
@@ -799,19 +870,56 @@ pub async fn practiced_exercises(db: &SqlitePool, student_id: &str) -> sqlx::Res
     .await
 }
 
-/// One of a student's most recent answers to a fact in an exercise, for judging how well
-/// they know it.
+/// One of a student's most recent answers that tested a fact, in any exercise, for
+/// judging how well they know it.
 #[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
-pub struct RecentAnswer {
-    /// The exercise the answer was given in.
+pub struct RecentFactAnswer {
+    /// The fact's name (see `facts::Fact::slug`).
+    pub fact: String,
+    /// Milliseconds the answer took for each digit; see [`ms_per_digit_sql`].
+    pub ms_per_digit: f64,
+    /// Whether a wrong key was pressed on the fact's digits.
+    pub mistake: bool,
+    /// When it was answered, in Unix milliseconds.
+    pub answered_at: i64,
+}
+
+/// A student's `count` most recent answers that tested each fact, over all time and every
+/// exercise, newest first within each fact.
+pub async fn recent_fact_answers(
+    db: &SqlitePool,
+    student_id: &str,
+    count: u32,
+) -> sqlx::Result<Vec<RecentFactAnswer>> {
+    sqlx::query_as(concat!(
+        "SELECT fact, ms_per_digit, mistake, answered_at FROM ( \
+             SELECT f.fact, ",
+        ms_per_digit_sql!(),
+        " AS ms_per_digit, f.mistake, a.answered_at, \
+                 ROW_NUMBER() OVER ( \
+                     PARTITION BY f.fact ORDER BY a.answered_at DESC, a.id DESC, f.position \
+                 ) AS recent \
+             FROM answer_facts f \
+             JOIN answers a ON a.id = f.answer_id \
+             JOIN practice_sessions s ON s.id = a.session_id \
+             WHERE s.student_id = ?1 \
+         ) \
+         WHERE recent <= ?2 \
+         ORDER BY fact, recent",
+    ))
+    .bind(student_id)
+    .bind(count)
+    .bind(crate::MAX_PRACTICE_PER_DIGIT_MS)
+    .fetch_all(db)
+    .await
+}
+
+/// One of a student's most recent answers in an exercise, for judging an exercise whose
+/// questions test several facts each.
+#[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
+pub struct RecentExerciseAnswer {
     pub exercise_slug: String,
-    /// The op's ASCII value: `+`, `-`, `*` or `/`.
-    pub op: String,
-    /// The smaller number first for addition and multiplication, as in [`FactTotals`].
-    pub x: i64,
-    pub y: i64,
-    /// Milliseconds to answer for each digit of the answer, up to the practice time it can
-    /// credit, as in [`FactTotals`]; that most for a failed answer.
+    /// Milliseconds the answer took for each digit; see [`ms_per_digit_sql`].
     pub ms_per_digit: f64,
     /// Whether a wrong key was pressed.
     pub mistake: bool,
@@ -819,34 +927,27 @@ pub struct RecentAnswer {
     pub answered_at: i64,
 }
 
-/// A student's `count` most recent answers to each fact they answered in each exercise,
-/// over all time, newest first within each fact and exercise.
-pub async fn recent_answers(
+/// A student's `count` most recent answers in each exercise, over all time, newest first
+/// within each exercise.
+pub async fn recent_exercise_answers(
     db: &SqlitePool,
     student_id: &str,
     count: u32,
-) -> sqlx::Result<Vec<RecentAnswer>> {
-    sqlx::query_as(
-        "WITH facts AS ( \
-             SELECT a.id, s.exercise_slug, a.op, \
-                 CASE WHEN a.op IN ('+', '*') THEN MIN(a.x, a.y) ELSE a.x END AS x, \
-                 CASE WHEN a.op IN ('+', '*') THEN MAX(a.x, a.y) ELSE a.y END AS y, \
-                 CASE WHEN a.failed = 1 THEN ?3 \
-                     ELSE MIN(a.elapsed_ms / length(CAST(a.answer AS TEXT)), ?3) END \
-                     AS ms_per_digit, \
-                 a.mistake, a.answered_at \
+) -> sqlx::Result<Vec<RecentExerciseAnswer>> {
+    sqlx::query_as(concat!(
+        "SELECT exercise_slug, ms_per_digit, mistake, answered_at FROM ( \
+             SELECT s.exercise_slug, ",
+        ms_per_digit_sql!(),
+        " AS ms_per_digit, a.mistake, a.answered_at, \
+                 ROW_NUMBER() OVER ( \
+                     PARTITION BY s.exercise_slug ORDER BY a.answered_at DESC, a.id DESC \
+                 ) AS recent \
              FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
              WHERE s.student_id = ?1 \
          ) \
-         SELECT exercise_slug, op, x, y, ms_per_digit, mistake, answered_at FROM ( \
-             SELECT *, ROW_NUMBER() OVER ( \
-                 PARTITION BY exercise_slug, op, x, y ORDER BY answered_at DESC, id DESC \
-             ) AS recent \
-             FROM facts \
-         ) \
          WHERE recent <= ?2 \
-         ORDER BY exercise_slug, op, x, y, recent",
-    )
+         ORDER BY exercise_slug, recent",
+    ))
     .bind(student_id)
     .bind(count)
     .bind(crate::MAX_PRACTICE_PER_DIGIT_MS)
@@ -1063,17 +1164,13 @@ mod tests {
             facts,
             [
                 FactTotals {
-                    op: "*".to_string(),
-                    x: 6,
-                    y: 7,
+                    fact: "multiply_7_6".to_string(),
                     answers: 1,
                     mistakes: 0,
                     mean_ms_per_digit: 5000.0,
                 },
                 FactTotals {
-                    op: "*".to_string(),
-                    x: 7,
-                    y: 8,
+                    fact: "multiply_8_7".to_string(),
                     answers: 2,
                     mistakes: 1,
                     mean_ms_per_digit: 1500.0,
@@ -1088,6 +1185,78 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn each_column_of_an_answer_records_its_fact_and_its_mistakes() {
+        let db = open_in_memory().await.unwrap();
+        add_student(&db, "erin", "Erin").await.unwrap();
+        let session = start_session(&db, "erin", "add-double-single-carry", now_ms())
+            .await
+            .unwrap();
+        let asked = |question_number| Asked {
+            session_id: session,
+            question_number,
+            op: "+",
+            x: 47,
+            y: 5,
+        };
+        // 47 + 5 = 52: a wrong key twice on the tens digit, after the 2 was typed.
+        for _ in 0..2 {
+            record_wrong_key(&db, &asked(1), "2", "4", 900.0, now_ms())
+                .await
+                .unwrap();
+        }
+        let answered = |question_number, mistake| Answered {
+            question: asked(question_number),
+            answer: 52,
+            elapsed_ms: 2000.0,
+            mistake,
+            failed: false,
+            gold: 1,
+            practice_ms: 2000.0,
+            pace_ms: None,
+        };
+        record_answer(&db, &answered(1, true), now_ms()).await.unwrap();
+        record_answer(&db, &answered(2, false), now_ms()).await.unwrap();
+        let facts: Vec<(String, bool)> = session_facts(&db, session)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|fact| (fact.fact, fact.mistake))
+            .collect();
+        assert_eq!(
+            facts,
+            [
+                ("add_7_5".to_string(), false),
+                ("add_carry_one_4_0".to_string(), true),
+                ("add_7_5".to_string(), false),
+                ("add_carry_one_4_0".to_string(), false),
+            ]
+        );
+        // Facts are tracked whichever exercise tested them, newest first.
+        let recent: Vec<(String, bool)> = recent_fact_answers(&db, "erin", 5)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|answer| (answer.fact, answer.mistake))
+            .collect();
+        assert_eq!(
+            recent,
+            [
+                ("add_7_5".to_string(), false),
+                ("add_7_5".to_string(), false),
+                ("add_carry_one_4_0".to_string(), false),
+                ("add_carry_one_4_0".to_string(), true),
+            ]
+        );
+        let exercise: Vec<String> = recent_exercise_answers(&db, "erin", 1)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|answer| answer.exercise_slug)
+            .collect();
+        assert_eq!(exercise, ["add-double-single-carry"]);
     }
 
     #[tokio::test]

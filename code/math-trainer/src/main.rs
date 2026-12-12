@@ -87,8 +87,9 @@ enum Command {
         /// Typical seconds to type each digit of an answer.
         #[arg(long, default_value_t = 1.0)]
         seconds_per_digit: f64,
-        /// A fact the student is slow at, such as `7x8`, `3+4`, `9-4` or `56/7`; addition
-        /// and multiplication facts either way round. May be given more than once.
+        /// A fact the student is slow at, such as `7x8`, `3+4`, `9-4` or `56/7`, wherever it
+        /// is tested: addition and multiplication facts either way round, and in any column
+        /// of a longer addition or subtraction. May be given more than once.
         #[arg(long = "slow-fact", value_name = "FACT")]
         slow_facts: Vec<math_trainer::HardFact>,
         /// A fact the student often gets wrong, written as for `--slow-fact`. May be given

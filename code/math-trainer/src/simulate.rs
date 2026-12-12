@@ -6,8 +6,9 @@ use anyhow::{Context, bail};
 use sqlx::SqlitePool;
 
 use crate::{
-    ALL_EXERCISES, EXERCISE_QUESTIONS, Exercise, Op, Question, SHOW_ANSWER_FOR, challenge, db, find_exercise, gold, reach_levels, student_progress,
-    practice_for, typing_order,
+    ALL_EXERCISES, EXERCISE_QUESTIONS, Exercise, Op, Question, SHOW_ANSWER_FOR, challenge, db,
+    facts, find_exercise, gold, mastery, practice_for, reach_levels, student_progress,
+    typing_order,
 };
 
 /// The chance that the simulated student pauses on a question, to try out the limit on
@@ -47,22 +48,21 @@ pub struct Practice {
     pub missed_facts: Vec<HardFact>,
 }
 
-/// A fact a simulated student finds hard, such as `7x8` or `56/7`. For addition and
-/// multiplication it is hard either way round.
+/// A fact a simulated student finds hard, such as `7x8` or `56/7`, wherever a question
+/// tests it: for addition and multiplication either way round, and in any column of a
+/// longer addition or subtraction.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HardFact {
-    op: Op,
-    x: u8,
-    y: u8,
-}
+pub struct HardFact(facts::Fact);
 
 impl HardFact {
-    /// Whether a question asks this fact.
-    fn is_asked_by(self, question: Question) -> bool {
-        let swaps = matches!(self.op, Op::Add | Op::Multiply);
-        question.op == self.op
-            && ((question.x, question.y) == (self.x, self.y)
-                || (swaps && (question.y, question.x) == (self.x, self.y)))
+    /// The digits of a question's answer, in typing order, that show this fact; empty when
+    /// the question does not test it.
+    fn digits_in(self, question: Question) -> Vec<usize> {
+        facts::tested(question.op, question.x, question.y)
+            .into_iter()
+            .filter(|tested| tested.fact == self.0)
+            .flat_map(|tested| tested.digits)
+            .collect()
     }
 }
 
@@ -83,11 +83,11 @@ impl std::str::FromStr for HardFact {
             _ => Op::Divide,
         };
         let number = |part: &str| part.trim().parse::<u8>().map_err(|_| invalid());
-        Ok(HardFact {
-            op,
-            x: number(&text[..at])?,
-            y: number(&text[at + symbol.len_utf8()..])?,
-        })
+        let (x, y) = (number(&text[..at])?, number(&text[at + symbol.len_utf8()..])?);
+        match facts::tested(op, x, y).as_slice() {
+            [tested] => Ok(HardFact(tested.fact)),
+            _ => Err(invalid()),
+        }
     }
 }
 
@@ -157,7 +157,12 @@ pub async fn simulate_exercise(
         None => &ALL_EXERCISES[rand::random_range(0..ALL_EXERCISES.len())],
     };
 
-    let plan = plan_exercise(exercise, practice);
+    // Questions choose their facts from the student's answers so far, as on the site.
+    let mut weights = facts::Weights::new(
+        &db::recent_fact_answers(db, student_id, mastery::RECENT_ANSWERS).await?,
+        db::now_ms(),
+    );
+    let plan = plan_exercise(exercise, practice, &mut weights);
     // Place the exercise so its last answer is `days_ago` days and `minutes_ago` minutes
     // before now.
     let last_at = plan.iter().fold(0.0, |last, planned| match planned {
@@ -243,8 +248,13 @@ pub async fn simulate_exercise(
 }
 
 /// Plans the questions of a simulated exercise, with their wrong keys and answers, timed
-/// from the moment the exercise page is opened.
-fn plan_exercise(exercise: &Exercise, practice: &Practice) -> Vec<Planned> {
+/// from the moment the exercise page is opened. Each question chooses its facts by their
+/// `weights`, which each planned answer updates.
+fn plan_exercise(
+    exercise: &Exercise,
+    practice: &Practice,
+    weights: &mut facts::Weights,
+) -> Vec<Planned> {
     let mut plan = Vec::new();
     // The first question appears a moment after the page is opened.
     let mut asked_at = 1000.0;
@@ -253,10 +263,7 @@ fn plan_exercise(exercise: &Exercise, practice: &Practice) -> Vec<Planned> {
     let mut number = 0;
     while number < questions {
         number += 1;
-        let question = match previous {
-            Some(previous) => exercise.next_question(previous),
-            None => exercise.random_question(),
-        };
+        let question = exercise.next_question(previous, weights);
         previous = Some(question);
         let answer = exercise
             .answer(question.op, question.x, question.y)
@@ -264,7 +271,12 @@ fn plan_exercise(exercise: &Exercise, practice: &Practice) -> Vec<Planned> {
         let expected = typing_order(question.op, answer);
         let digits = expected.len();
 
-        let is_among = |facts: &[HardFact]| facts.iter().any(|fact| fact.is_asked_by(question));
+        // The digits of the answer that show the facts the student finds hard.
+        let hard_digits = |facts: &[HardFact]| -> Vec<usize> {
+            facts.iter().flat_map(|fact| fact.digits_in(question)).collect()
+        };
+        let missed_digits = hard_digits(&practice.missed_facts);
+        let is_among = |facts: &[HardFact]| !hard_digits(facts).is_empty();
         let mut elapsed_ms =
             digits as f64 * practice.seconds_per_digit * 1000.0 * rand::random_range(0.5..1.5);
         if is_among(&practice.slow_facts) {
@@ -279,9 +291,16 @@ fn plan_exercise(exercise: &Exercise, practice: &Practice) -> Vec<Planned> {
             practice.mistake_rate
         };
         let mistake = rand::random_bool(mistake_rate);
+        let mut wrong_place = None;
         if mistake {
-            // A wrong key in place of one of the digits, partway through answering.
-            let place = rand::random_range(0..digits);
+            // A wrong key in place of one of the digits, partway through answering: one
+            // that shows a fact the student often gets wrong, if there is one.
+            let place = if missed_digits.is_empty() {
+                rand::random_range(0..digits)
+            } else {
+                missed_digits[rand::random_range(0..missed_digits.len())]
+            };
+            wrong_place = Some(place);
             let right = expected.as_bytes()[place];
             let key = loop {
                 let key = b'0' + rand::random_range(0..10u8);
@@ -298,6 +317,12 @@ fn plan_exercise(exercise: &Exercise, practice: &Practice) -> Vec<Planned> {
                 elapsed_ms: wrong_elapsed_ms,
                 at: asked_at + wrong_elapsed_ms,
             });
+        }
+        let wrong: Vec<usize> = wrong_place.into_iter().collect();
+        for (fact, missed) in
+            facts::results(question.op, question.x, question.y, &wrong, mistake, None)
+        {
+            weights.record(fact, missed);
         }
         plan.push(Planned::Answer {
             number,
@@ -333,19 +358,23 @@ mod tests {
     }
 
     #[test]
-    fn hard_facts_are_read_and_match_either_way_round() {
+    fn hard_facts_are_read_and_match_wherever_they_are_tested() {
         let fact = |text: &str| text.parse::<HardFact>().unwrap();
-        let question = |op, x, y| Question { op, x, y };
-        assert!(fact("7x8").is_asked_by(question(Op::Multiply, 8, 7)));
-        assert!(fact("7 × 8").is_asked_by(question(Op::Multiply, 7, 8)));
-        assert!(fact("3+4").is_asked_by(question(Op::Add, 4, 3)));
-        assert!(fact("56/7").is_asked_by(question(Op::Divide, 56, 7)));
-        assert!(!fact("56/7").is_asked_by(question(Op::Divide, 56, 8)));
-        assert!(!fact("9-4").is_asked_by(question(Op::Subtract, 4, 9)));
-        assert!(!fact("7x8").is_asked_by(question(Op::Add, 7, 8)));
+        let tests = |fact: HardFact, op, x, y| !fact.digits_in(Question { op, x, y }).is_empty();
+        assert!(tests(fact("7x8"), Op::Multiply, 8, 7));
+        assert!(tests(fact("7 × 8"), Op::Multiply, 7, 8));
+        assert!(tests(fact("3+4"), Op::Add, 4, 3));
+        // The ones column of 24 + 3 is 4 + 3.
+        assert_eq!(fact("3+4").digits_in(Question { op: Op::Add, x: 24, y: 3 }), [0]);
+        assert!(tests(fact("56/7"), Op::Divide, 56, 7));
+        assert!(!tests(fact("56/7"), Op::Divide, 56, 8));
+        assert!(!tests(fact("7x8"), Op::Add, 7, 8));
         assert!("7x".parse::<HardFact>().is_err());
         assert!("78".parse::<HardFact>().is_err());
         assert!("300x2".parse::<HardFact>().is_err());
+        // Not one fact: 4 − 9 is negative and 13 × 2 is beyond the times tables.
+        assert!("4-9".parse::<HardFact>().is_err());
+        assert!("13x2".parse::<HardFact>().is_err());
     }
 
     #[test]
@@ -359,7 +388,7 @@ mod tests {
         };
         // Each answer's time, and 1 for a mistake or 0, for each kind of fact.
         let (mut slow, mut missed, mut other) = (Vec::new(), Vec::new(), Vec::new());
-        for planned in plan_exercise(exercise, &practice) {
+        for planned in plan_exercise(exercise, &practice, &mut facts::Weights::default()) {
             if let Planned::Answer {
                 question,
                 elapsed_ms,

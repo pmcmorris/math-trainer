@@ -47,10 +47,17 @@ Persistent data, such as students, progress, statistics, and practice sessions, 
 
 ### Judge mastery per fact against fixed speed goals
 A student's mastery of an exercise is worked out from their recent answers to each of its facts, not stored and not tracked per exercise.
-- Answers count toward an exercise only when given in it, or in a broader exercise that asks every fact it does, since recall within a small set of facts does not carry over to a mix; each answer records the exercise it was given in.
+- Facts are tracked for each student whichever exercise or test asks them, so every answer that tests a fact counts toward each exercise that asks it; each answer records the facts it tested, with a mistake against each fact whose digits had a wrong key.
+- An exercise whose questions test several facts each, such as column addition, is judged from its own recent answers as a whole, since it asks too many different questions to judge one by one.
 - Mastery is measured against fixed speeds rather than the student's own average, so an exercise can be achieved; the student's average is still used to pick their weakest facts.
 - Each student's speed goal comes from their age and how far they have advanced, so it is worked out rather than set by hand.
 - Exercises are recommended, never locked.
+
+### Make questions from the facts they test
+Questions are made by choosing the facts they test, then the numbers that ask them, rather than by choosing random numbers, so practice goes to the facts a student most needs.
+- Facts are chosen by weight, favoring facts not yet answered, answered too few times to judge, recently missed, or not answered for days.
+- A question worked in columns chooses each column's fact from right to left, within the limits its exercise sets, such as how many columns may carry.
+- Addition and multiplication facts are stored larger number first, and which way round to ask one is chosen separately.
 
 ### Keep exercises, lessons and tests separate
 Exercises practice a skill, lessons teach one, and tests measure proficiency, so each is its own kind of activity rather than a variant of another.

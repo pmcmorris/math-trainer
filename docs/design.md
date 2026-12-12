@@ -31,7 +31,24 @@ Practice time is still recorded for statistics, but does not decide when an exer
 Answer digits are typed one at a time, in the op's typing order; a wrong key is shown briefly in red and lowers the gold the question earns.
 So that pressing every key until one is right earns nothing, a question allows `floor(digits × 1.5) + 1` wrong keys: 2 for a one-digit answer, 4 for two digits, 5 for three.
 The next wrong key fails the question: the card turns red, the correct answer fills the boxes in green, no keys are taken, and after 2 seconds the next question is asked.
-A failed question earns no gold and no practice time, and is recorded as an answer with a mistake, so the fact still counts against the student; for speed it counts as the slowest an answer can be.
+A failed question earns no gold and no practice time, and is recorded as an answer with a mistake, so the facts it got to still count against the student; for speed it counts as the slowest an answer can be.
+
+### Choosing Questions
+
+Each question is made from the facts it tests (see [Facts](#facts)), chosen first, rather than from random numbers.
+The rules live in `code/math-trainer/src/facts.rs`, and the numbers below are meant to be tuned.
+
+- A question that tests one fact, such as 3 + 2 or 7 × 8, chooses the fact from those the exercise asks, then which way round to ask it, 3 + 2 or 2 + 3, with equal chance.
+- A question worked in columns, such as 47 + 5, chooses the fact for each column from right to left, from those the column can have given the carry from the column before, then which digit goes on top.
+  The exercise can still limit the facts, such as allowing no carrying or carrying at most once, and an answer never has more digits than the exercise allows.
+- Facts are chosen by weight, from the student's last 5 answers that tested each, in any exercise.
+  A fact starts at 1, gains 12 for each answer it lacks of the 3 it needs to be judged, and gains 10 for each recent mistake and 0.25 for each day since it was last answered, up to 2.
+  So a fact never answered (37) is far likelier than one known well (1), and one with recent mistakes is asked again soon.
+- The same question is never asked twice in a row.
+  Asking a fact either way round means two questions in a row rarely share an answer without being kept apart on purpose.
+- The guest's practice is not recorded, so every fact is new to them and is chosen with equal chance.
+
+With the starting values, a student who makes few mistakes leaves Learning in Addition: single digits, no carrying, which has 30 facts, after about 95 questions; 81 is the least it could take.
 
 ### Number Pad
 
@@ -92,7 +109,7 @@ Each exercise pays by how much of a challenge it is for the student, from the be
   The levels a student reaches are kept in the `levels_reached` table, since levels are otherwise worked out from recent answers.
 - Raising the speed goal makes exercises at the old goal a challenge again.
 - An exercise that pays a bonus also eases the penalty for wrong keys; see Accuracy above.
-- A level is recorded once an answer in the exercise brings it there, which may be a level first reached through a broader exercise.
+- A level is recorded once an answer in the exercise brings it there, which may be a level first reached by practicing its facts in another exercise.
 
 Reaching a level in an exercise for the first time also awards gold once: 1000 for becoming accurate, and 2000 for becoming fluent, which is first at Bronze.
 Faster speeds award nothing more, since the challenge already pays less for them.
@@ -143,29 +160,30 @@ The rules live in `code/math-trainer/src/mastery.rs`; the numbers below are its 
 
 ### Facts
 
-A fact, such as 7 × 8, is judged for an exercise from its last 5 answers that count toward that exercise.
-Addition and multiplication facts are the same either way round, so 8 × 7 counts toward 7 × 8.
+A fact is a single step of arithmetic a student recalls, such as 3 + 2 = 5 or 7 × 8 = 56.
+Facts are tracked for each student whichever exercise or test asks them, so a mistake on 3 + 6 in any exercise counts against the same fact.
+Each answer records the facts it tested, with whether each had a mistake, in the `answer_facts` table.
 
-Answers count toward an exercise when they are given in that exercise, or in a broader exercise that asks every fact the exercise does.
-Recalling 7 × 8 among the times 7 facts says little about recalling it among all the times tables, so each mixed exercise is tracked on its own:
+- Addition and multiplication facts have the larger number first, since order does not change the answer: there is an `add_3_2` but no `add_2_3`.
+- Addition and subtraction are worked in columns, ones first, and each column tests its own fact through its digit of the answer.
+  Carrying makes a fact of its own: `add_carry_one_3_2` is 3 + 2 + 1 = 6, while `add_3_2` is 5.
+  So 15 + 26 tests `add_6_5` in the ones column and `add_carry_one_2_1` in the tens column, and a carry out of the last column, as in 95 + 26, is written as `add_1_0`.
+- Subtraction is the same: a column that borrows from the next is a fact with ten more on top, such as `subtract_13_7` for 3 − 7 in the ones column of 43 − 7, and a column borrowed from is `subtract_borrow_one_4_0`.
+  A column whose digit would be a leading zero is not typed, so it tests nothing.
+- Multiplication facts go up to 12 × 12, and division facts are their reverse, such as `divide_56_7`.
+  A question in the 12 × 12 table tests one fact through its whole answer; one beyond it, such as 13 × 2, tests none.
+- A wrong key counts against the fact of its digit: on the tens digit of 15 + 26, it counts against `add_carry_one_2_1` alone.
+  In the 12 × 12 table every digit is the one fact, so a wrong key on any digit counts against it, and several wrong keys on one answer count as one mistake.
+- A failed question tests only the facts up to the digit it was failed on.
 
-- practice in Times 7 counts toward neither Random multiplication nor Times 8;
-- practice in Random multiplication counts toward Times 7, Times 8 and every other times table, since recalling a fact in a mix is at least as hard.
-
-```mermaid
-flowchart LR
-    random["Multiplication: random"] --> t7["Times 7"]
-    random --> t8["Times 8"]
-    mixed["Random (addition and subtraction)"] --> add["Addition: single digits"]
-    mixed --> sub["Subtraction: single digits"]
-```
-
-An arrow shows whose answers count toward which exercise.
+A fact is judged from its last 5 answers, in any exercise:
 
 - Not started: never answered.
 - Learning: fewer than 3 answers, or more than 1 mistake among them.
 - Accurate: at least 3 answers with at most 1 mistake.
 - Fluent at a speed: accurate, with a median time per digit within that speed's limit.
+
+The time per digit of each fact's answers is that of the whole answer.
 
 ### Speeds
 
@@ -178,11 +196,12 @@ An arrow shows whose answers count toward which exercise.
 
 ### Exercises
 
-An exercise reaches a level once 90% of its facts have.
+An exercise whose questions each test one fact, such as Times 7, reaches a level once 90% of its facts have.
+Facts are shared, so practicing Times 7 also counts toward the 7 × 8 fact in Times 8 and Random multiplication.
 
-Exercises with more than 60 facts, such as two-digit addition and the random exercises, cannot have every fact answered several times.
-They are judged instead from a sample: the newest answer to each of the 50 facts answered most recently, needing at least 30 facts, and reaching a level once 80% of the sampled answers have.
-Taking one answer per fact means a sample shows breadth, so answering one times table well within random multiplication does not master it.
+An exercise whose questions test several facts, such as two-digit addition, asks too many different questions for any of them to be answered several times.
+It is judged instead from its own last 50 answers, as a whole: it needs at least 30 answers, and reaches a level once 80% of those answers have, each answer being learning with a mistake, or else accurate or fluent by its time per digit.
+Its facts are still tracked, and count toward the exercises that ask them one at a time.
 
 An exercise that is accurate or better but has not been practiced for 21 days is due for review.
 It keeps its level, shown faded, so review is a reminder rather than a loss.
@@ -216,7 +235,7 @@ When an exercise is complete, its page leads back to its skill's page.
 
 Each skill's page suggests one of the skill's exercises to practice next, choosing the first of these that applies:
 
-- Weak facts: the exercise that best practices the facts the student has been slowest at or missed most in the last 14 days, compared with their own average. Each weak fact counts toward the most specific of the skill's exercises that ask it, so a weak 7 × 8 leads to Times 7 or Times 8 rather than Random multiplication, and the Mixed skill still leads to its own exercise.
+- Weak facts: the exercise that best practices the facts the student has been slowest at or missed most in the last 14 days, compared with their own average. Each weak fact counts toward the most specific of the skill's exercises that test it, those testing the fewest facts, so a weak 7 × 8 leads to Times 7 or Times 8 rather than Random multiplication, and the Mixed skill still leads to its own exercise.
 - Review: the first exercise listed that is due for review.
 - Next on the list: the first exercise listed that is not yet at the speed goal.
 
@@ -225,7 +244,7 @@ Guest practice is not recorded, so the guest gets no suggestion.
 
 ### After an Exercise
 
-When a recorded exercise is complete, its summary lists the facts to work on: those answered with a mistake, or slower on average than the student's speed goal.
+When a recorded exercise is complete, its summary lists the facts to work on: those tested with a mistake, or slower on average than the student's speed goal.
 They are grouped under the most specific exercises that practice them, at most 3, each exercise chosen to practice the most facts not yet grouped.
 After a mixed exercise, this sends a student who stumbles on 7 × 8 and 6 × 7 to Times 7; after a focused exercise, it sends them back to the same exercise.
 

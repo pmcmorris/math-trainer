@@ -7,7 +7,8 @@
 //! the fact also had [`PRIOR_ANSWERS`] answers as good as the student's average: a fact
 //! missed 2 times out of 3 ranks below one missed 15 times out of 29.
 
-use crate::{ALL_EXERCISES, Exercise, Op, Skill, db};
+use crate::facts::Fact as Tracked;
+use crate::{ALL_EXERCISES, Exercise, Skill, db, mastery};
 
 /// Answers a fact needs before it is listed.
 const MIN_ANSWERS: i64 = 3;
@@ -25,9 +26,7 @@ const EXERCISES: usize = 3;
 /// their average.
 #[derive(Clone)]
 pub struct Fact {
-    pub op: Op,
-    pub x: u8,
-    pub y: u8,
+    pub fact: Tracked,
     pub totals: db::FactTotals,
     /// The fact's time for each digit as a multiple of the student's average, judged with
     /// [`PRIOR_ANSWERS`].
@@ -41,7 +40,7 @@ impl Fact {
     /// Reads a fact's totals, if they name a valid fact, and compares it with the
     /// student's average.
     fn new(totals: db::FactTotals, average: &Average) -> Option<Self> {
-        let op = Op::from_signal(&totals.op)?;
+        let fact = Tracked::from_slug(&totals.fact)?;
         let answers = totals.answers as f64;
         let judged = |total: f64, average: f64| {
             (total + PRIOR_ANSWERS * average) / (answers + PRIOR_ANSWERS) / average
@@ -53,9 +52,7 @@ impl Fact {
             1.0
         };
         Some(Fact {
-            op,
-            x: u8::try_from(totals.x).ok()?,
-            y: u8::try_from(totals.y).ok()?,
+            fact,
             totals,
             slowness,
             missing,
@@ -64,7 +61,7 @@ impl Fact {
 
     /// The fact as written, such as `7 × 8`.
     pub fn label(&self) -> String {
-        format!("{} {} {}", self.x, self.op.symbol(), self.y)
+        self.fact.label()
     }
 
     /// How much worse than average the fact is, slower and missed more, for choosing
@@ -74,7 +71,7 @@ impl Fact {
     }
 
     fn is(&self, other: &Fact) -> bool {
-        (self.op, self.x, self.y) == (other.op, other.x, other.y)
+        self.fact == other.fact
     }
 }
 
@@ -120,7 +117,7 @@ impl Advice {
         let candidates: Vec<Vec<&'static Exercise>> = self
             .weak
             .iter()
-            .map(|fact| most_specific_among(skill.exercises(), fact.op, fact.x, fact.y))
+            .map(|fact| most_specific_among(skill.exercises(), fact.fact))
             .collect();
         let practiced = vec![false; self.weak.len()];
         let mut best: Option<(&'static Exercise, Vec<usize>, f64)> = None;
@@ -193,11 +190,11 @@ fn facts_for(exercise: &Exercise, candidates: &[Vec<&Exercise>], practiced: &[bo
 /// Groups facts under the most specific exercises that practice them, for up to
 /// [`EXERCISES`] exercises, given in order of how much each needs practice. Each exercise chosen
 /// is the one that practices the most facts not yet grouped; the first exercise listed wins
-/// a tie. Facts are written as they are given, and each exercise's facts keep their order.
-pub fn exercises_for(facts: &[(Op, u8, u8)]) -> Vec<(&'static Exercise, Vec<String>)> {
+/// a tie. Each exercise's facts keep their order.
+pub fn exercises_for(facts: &[Tracked]) -> Vec<(&'static Exercise, Vec<String>)> {
     let candidates: Vec<Vec<&'static Exercise>> = facts
         .iter()
-        .map(|&(op, x, y)| most_specific_exercises(op, x, y))
+        .map(|&fact| most_specific_among(ALL_EXERCISES.iter(), fact))
         .collect();
     let mut grouped = vec![false; facts.len()];
     let mut chosen = Vec::new();
@@ -215,64 +212,40 @@ pub fn exercises_for(facts: &[(Op, u8, u8)]) -> Vec<(&'static Exercise, Vec<Stri
         for &i in &indexes {
             grouped[i] = true;
         }
-        let labels = indexes
-            .iter()
-            .map(|&i| {
-                let (op, x, y) = facts[i];
-                format!("{x} {} {y}", op.symbol())
-            })
-            .collect();
+        let labels = indexes.iter().map(|&i| facts[i].label()).collect();
         chosen.push((exercise, labels));
     }
     chosen
 }
 
-/// The most specific exercises that ask a fact, either way round for ops where that gives
-/// the same answer: those with the fewest questions, such as times 7 and times 8 for
-/// 7 × 8, rather than random multiplication.
-fn most_specific_exercises(op: Op, x: u8, y: u8) -> Vec<&'static Exercise> {
-    most_specific_among(ALL_EXERCISES.iter(), op, x, y)
-}
-
-/// The most specific of some exercises that ask a fact, as for
-/// [`most_specific_exercises`].
+/// The most specific of some exercises that test a fact: those that test the fewest
+/// facts, such as times 7 and times 8 for 7 × 8, rather than random multiplication.
 fn most_specific_among(
     exercises: impl Iterator<Item = &'static Exercise>,
-    op: Op,
-    x: u8,
-    y: u8,
+    fact: Tracked,
 ) -> Vec<&'static Exercise> {
-    let swaps = matches!(op, Op::Add | Op::Multiply);
-    let asking: Vec<&'static Exercise> = exercises
-        .filter(|exercise| {
-            exercise.answer(op, x, y).is_some() || (swaps && exercise.answer(op, y, x).is_some())
-        })
+    let testing: Vec<&'static Exercise> = exercises
+        .filter(|exercise| mastery::facts_of(exercise).binary_search(&fact).is_ok())
         .collect();
-    let fewest = asking.iter().map(|exercise| question_count(exercise)).min();
-    asking
-        .into_iter()
-        .filter(|exercise| Some(question_count(exercise)) == fewest)
-        .collect()
-}
-
-/// How many different questions an exercise asks.
-fn question_count(exercise: &Exercise) -> usize {
-    exercise
-        .kinds
+    let fewest = testing
         .iter()
-        .map(|kind| {
-            kind.x
-                .clone()
-                .flat_map(|x| kind.y.clone().map(move |y| (x, y)))
-                .filter(|&(x, y)| kind.answer(kind.op, x, y).is_some())
-                .count()
-        })
-        .sum()
+        .map(|exercise| mastery::facts_of(exercise).len())
+        .min();
+    testing
+        .into_iter()
+        .filter(|exercise| Some(mastery::facts_of(exercise).len()) == fewest)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Op, facts};
+
+    /// The one fact `x op y` tests.
+    fn fact(op: Op, x: u8, y: u8) -> Tracked {
+        facts::tested(op, x, y)[0].fact
+    }
 
     fn totals(
         op: &str,
@@ -282,10 +255,9 @@ mod tests {
         mistakes: i64,
         ms_per_digit: f64,
     ) -> db::FactTotals {
+        let op = Op::from_signal(op).unwrap();
         db::FactTotals {
-            op: op.to_string(),
-            x,
-            y,
+            fact: fact(op, x as u8, y as u8).slug(),
             answers,
             mistakes,
             mean_ms_per_digit: ms_per_digit,
@@ -308,7 +280,7 @@ mod tests {
 
     #[test]
     fn facts_are_found_in_their_most_specific_exercises() {
-        let found = |op, x, y| slugs(most_specific_exercises(op, x, y));
+        let found = |op, x, y| slugs(most_specific_among(ALL_EXERCISES.iter(), fact(op, x, y)));
         assert_eq!(found(Op::Multiply, 7, 8), ["mul-times-7", "mul-times-8"]);
         // Only the times 12 exercise asks 9 × 12; times 9 stops at 9 × 9.
         assert_eq!(found(Op::Multiply, 9, 12), ["mul-times-12"]);
@@ -316,7 +288,21 @@ mod tests {
         assert_eq!(found(Op::Multiply, 1, 7), ["mul-random"]);
         assert_eq!(found(Op::Divide, 56, 7), ["div-by-7"]);
         assert_eq!(found(Op::Add, 3, 4), ["add-single-no-carry"]);
-        assert!(found(Op::Subtract, 3, 4).is_empty());
+        // Two-digit addition is the only exercise to carry, and to add 8 + 7.
+        assert_eq!(found(Op::Add, 27, 5), ["add-double-single-carry"]);
+        assert_eq!(found(Op::Add, 8, 7), ["add-double-single-carry"]);
+        // 13 − 4 is the ones column of a subtraction that borrows, such as 23 − 4.
+        assert_eq!(
+            slugs(most_specific_among(
+                ALL_EXERCISES.iter(),
+                Tracked::Subtract {
+                    a: 13,
+                    b: 4,
+                    borrow: false
+                }
+            )),
+            ["sub-double-single-borrow"]
+        );
     }
 
     #[test]
@@ -328,9 +314,9 @@ mod tests {
             // Too few answers to list, however slow and wrong.
             totals("*", 7, 9, 2, 2, 9000.0),
         ]);
-        assert_eq!(labels(&advice.slowest), ["6 × 7", "7 × 8", "6 × 8"]);
+        assert_eq!(labels(&advice.slowest), ["7 × 6", "8 × 7", "8 × 6"]);
         // Facts never answered wrongly are not listed as mistakes.
-        assert_eq!(labels(&advice.most_missed), ["7 × 8", "6 × 7"]);
+        assert_eq!(labels(&advice.most_missed), ["8 × 7", "7 × 6"]);
     }
 
     #[test]
@@ -341,7 +327,7 @@ mod tests {
             totals("+", 2, 3, 100, 10, 1000.0),
         ]);
         // 2 of 3 is a higher rate than 15 of 29, but says much less.
-        assert_eq!(labels(&advice.most_missed), ["7 × 9", "4 − 3", "2 + 3"]);
+        assert_eq!(labels(&advice.most_missed), ["9 × 7", "4 − 3", "3 + 2"]);
     }
 
     #[test]
@@ -356,7 +342,7 @@ mod tests {
             next_in(&advice, Skill::Multiplication),
             Some((
                 "mul-times-7",
-                vec!["7 × 8".to_string(), "7 × 9".to_string()]
+                vec!["8 × 7".to_string(), "9 × 7".to_string()]
             ))
         );
         assert_eq!(
@@ -380,7 +366,7 @@ mod tests {
             next_in(&advice, Skill::Multiplication),
             Some((
                 "mul-times-7",
-                vec!["6 × 7".to_string(), "7 × 9".to_string()]
+                vec!["7 × 6".to_string(), "9 × 7".to_string()]
             ))
         );
     }
@@ -395,16 +381,16 @@ mod tests {
         ]);
         assert_eq!(
             next_in(&advice, Skill::Mixed),
-            Some(("random", vec!["2 + 3".to_string()]))
+            Some(("random", vec!["3 + 2".to_string()]))
         );
     }
 
     #[test]
     fn facts_are_grouped_under_the_fewest_specific_exercises() {
         let grouped: Vec<(&str, Vec<String>)> = exercises_for(&[
-            (Op::Multiply, 8, 7),
-            (Op::Divide, 48, 6),
-            (Op::Multiply, 6, 7),
+            fact(Op::Multiply, 8, 7),
+            fact(Op::Divide, 48, 6),
+            fact(Op::Multiply, 6, 7),
         ])
         .into_iter()
         .map(|(exercise, facts)| (exercise.slug, facts))
@@ -414,7 +400,7 @@ mod tests {
             [
                 (
                     "mul-times-7",
-                    vec!["8 × 7".to_string(), "6 × 7".to_string()]
+                    vec!["8 × 7".to_string(), "7 × 6".to_string()]
                 ),
                 ("div-by-6", vec!["48 ÷ 6".to_string()]),
             ]
