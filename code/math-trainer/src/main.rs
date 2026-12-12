@@ -207,8 +207,13 @@ async fn run(db: &sqlx::SqlitePool, command: Command) -> anyhow::Result<()> {
                 1 => "yesterday".to_string(),
                 days => format!("{days} days ago"),
             };
+            let awarded = if simulated.awarded > 0 {
+                format!(", and {} gold for new levels", simulated.awarded)
+            } else {
+                String::new()
+            };
             println!(
-                "simulated {} for {student} {when}: {} questions, {} with mistakes, {} gold",
+                "simulated {} for {student} {when}: {} questions, {} with mistakes, {} gold{awarded}",
                 simulated.exercise_name, simulated.questions, simulated.mistakes, simulated.gold
             );
         }

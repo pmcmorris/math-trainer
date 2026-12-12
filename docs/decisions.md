@@ -61,3 +61,8 @@ Exercises practice a skill, lessons teach one, and tests measure proficiency, so
 Gold is paid so that a student earns a fixed amount per minute of practice before other factors, by valuing each answer from their own recent pace in the exercise, rather than by a formula meant to suit every exercise and student.
 - Only a rolling average of each student's practice time an answer in each exercise is stored, not the answer times it comes from, and each answer updates it.
 - Store prices are set in gold per minute of practice, which this keeps steady.
+
+### Pay more for exercises a student has yet to master
+Each exercise multiplies the gold it pays by how much of a challenge it is for the student, from the best level they have reached in it against their speed goal, and reaching a level awards gold once, so gold leads students on to harder exercises rather than rewarding easy ones.
+- The best level reached is stored, unlike levels themselves, which are worked out from recent answers, so letting an exercise slip back never brings its bonus back.
+- The multiplier is personal to each student, rather than a fixed difficulty rating for each exercise.

@@ -49,7 +49,7 @@ Each question answered earns gold; a failed question earns none.
 The rules live in `code/math-trainer/src/gold.rs`, and the numbers below are meant to be tuned.
 
 ```
-gold = floor(accuracy × heat × difficulty × value)
+gold = floor(accuracy × heat × challenge × value)
 value = 1000 × pace in minutes
 pace after an answer = (60 × pace before it + the answer's practice time) / 61
 starting pace = the practice time that 0.5 + 25 × digits pays for
@@ -61,14 +61,14 @@ starting pace = the practice time that 0.5 + 25 × digits pays for
   Each answer is valued by the pace before it, then moves the pace with a weight of 1 against the pace's 60, so the pace follows the student's recent answers without keeping them; only the pace is stored.
   A student new to an exercise starts at the pace that `0.5 + 25 × digits` gold pays for, 1.53 seconds for a one-digit answer, so their first answers are worth that and the value moves toward their own pace as they practice.
   The guest's answers keep the starting value.
-- Accuracy: 1 with no wrong keys, 0.8 with fewer wrong keys than the answer has digits, and 0 otherwise.
+- Accuracy: 1 with no wrong keys, 0.8 with fewer wrong keys than the answer has digits (0.9 in an exercise that pays a bonus, since a challenge brings more wrong keys), and 0 otherwise.
 - Heat: see below.
-- Difficulty: 1 for now. Later, exercises will be rated for difficulty against the student's level, and harder ones will earn more.
+- Challenge: how much of a challenge the exercise is for the student, to lead them on from exercises they have mastered to harder ones; see [Challenge](#challenge).
 
-For example, a student whose pace in an exercise is 1.4 seconds of practice an answer has answers worth `1000 × 1.4 / 60` = 23.3, so an answer typed cleanly earns `floor(1 × 1 × 1 × 23.3)` = 23 gold.
+For example, a student whose pace in an exercise is 1.4 seconds of practice an answer has answers worth `1000 × 1.4 / 60` = 23.3, so an answer typed cleanly in an exercise they are still learning earns `floor(1 × 1 × 1.5 × 23.3)` = 34 gold.
 
 Earning gold plays a short sound of coins.
-A student's gold balance is all the gold they have earned, plus any awarded to them, less what they have spent in the store, carried forward from day to day.
+A student's gold balance is all the gold they have earned, plus any awarded to them by hand or for reaching levels, less what they have spent in the store, carried forward from day to day.
 Gold is awarded by hand with the `award-gold` command, such as a bonus from a parent or teacher, and is kept with an optional note of why; awards add to the balance but are not counted as gold earned in the practice statistics.
 It is shown in the nav bar just left of their name; during an exercise it rises as gold is earned.
 Guest practice is not recorded, so the guest has no balance.
@@ -76,6 +76,36 @@ Guest practice is not recorded, so the guest has no balance.
 The value makes a student earn about 1000 gold per minute of practice whatever their pace or the length of the answers; accuracy and heat then move it from there. How long a single answer takes does not change what it earns.
 A focused student working hard will earn more.
 A distracted student will earn less.
+
+### Challenge
+
+Each exercise pays by how much of a challenge it is for the student, from the best level they have ever reached in it against their speed goal:
+
+| Best level reached | Challenge |
+|---|---|
+| Not started or learning | ×1.5 |
+| Accurate, or fluent slower than their goal | ×1.25 |
+| Fluent at their goal | ×0.75 |
+| Fluent faster than their goal | ×0.5 |
+
+- The best level ever reached counts, not the level now, so letting an exercise slip back, such as by answering slowly on purpose, does not bring its bonus back.
+  The levels a student reaches are kept in the `levels_reached` table, since levels are otherwise worked out from recent answers.
+- Raising the speed goal makes exercises at the old goal a challenge again.
+- An exercise that pays a bonus also eases the penalty for wrong keys; see Accuracy above.
+- A level is recorded once an answer in the exercise brings it there, which may be a level first reached through a broader exercise.
+
+Reaching a level in an exercise for the first time also awards gold once: 1000 for becoming accurate, and 2000 for becoming fluent, which is first at Bronze.
+Faster speeds award nothing more, since the challenge already pays less for them.
+These awards add to the balance but, like awards given by hand, are not counted as gold earned in the practice statistics.
+
+What an exercise pays is shown wherever it can be chosen and while it is practiced:
+
+- On a skill's page, each exercise, and the one to practice next, has a pill with a coin and its multiplier: bright gold for a bonus, and quiet grey for less than usual, beside the level badge that says why.
+  Hovering over a pill explains it.
+- During an exercise, the nav bar shows the pill beside the gold earned, and it changes if a new level changes what the exercise pays.
+- When an answer reaches a new level, the last award in the nav bar names the level and its gold, the coins sound, and the gold is added to the balance.
+- The summary of a completed exercise lists the levels reached in it, with the gold each awarded.
+- The guest's practice is not recorded, so the guest sees no pills.
 
 ### Store
 

@@ -6,7 +6,7 @@ use anyhow::{Context, bail};
 use sqlx::SqlitePool;
 
 use crate::{
-    ALL_EXERCISES, EXERCISE_QUESTIONS, Exercise, Op, Question, SHOW_ANSWER_FOR, db, find_exercise, gold,
+    ALL_EXERCISES, EXERCISE_QUESTIONS, Exercise, Op, Question, SHOW_ANSWER_FOR, challenge, db, find_exercise, gold, reach_levels, student_progress,
     practice_for, typing_order,
 };
 
@@ -98,6 +98,8 @@ pub struct Simulated {
     /// Questions with a wrong key.
     pub mistakes: u32,
     pub gold: u32,
+    /// Gold awarded for levels the exercise reached.
+    pub awarded: u32,
 }
 
 /// A recording planned for a simulated exercise, at milliseconds from the exercise's start.
@@ -183,6 +185,7 @@ pub async fn simulate_exercise(
         questions: 0,
         mistakes: 0,
         gold: 0,
+        awarded: 0,
     };
     for planned in plan {
         match planned {
@@ -213,7 +216,8 @@ pub async fn simulate_exercise(
                     .unwrap_or_else(|| gold::starting_pace(digits));
                 let value = gold::answer_value(pace_ms);
                 let heat = gold::heat(practice_ms_today);
-                let gold = gold::gold_for(value, digits, errors, heat);
+                let challenge = challenge(&student_progress(db, student_id).await?, exercise);
+                let gold = gold::gold_for(value, digits, errors, heat, challenge);
                 practice_ms_today += practice_ms;
                 let answered = db::Answered {
                     question: asked(number, question),
@@ -226,6 +230,9 @@ pub async fn simulate_exercise(
                     pace_ms: Some(gold::next_pace(pace_ms, practice_ms)),
                 };
                 db::record_answer(db, &answered, time(at)).await?;
+                if let Some(level_up) = reach_levels(db, student_id, exercise, time(at)).await? {
+                    simulated.awarded += level_up.gold;
+                }
                 simulated.questions += 1;
                 simulated.mistakes += u32::from(mistake);
                 simulated.gold += gold;

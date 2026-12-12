@@ -1,7 +1,8 @@
 -- Initial schema: students, their practice sessions, every answer and wrong key they
 -- produce, gold awarded to them, and what they buy in the store. Statistics such as
 -- accuracy, speed, practice time and gold balance are derived from these rows rather
--- than stored; only each student's pace in each exercise, a rolling average, is kept.
+-- than stored; only each student's pace in each exercise, a rolling average, and the
+-- levels they have reached in it are kept.
 --
 -- Conventions:
 -- - Times are INTEGER Unix milliseconds (UTC).
@@ -128,4 +129,20 @@ CREATE TABLE answer_paces (
     exercise_slug TEXT NOT NULL,
     practice_ms REAL NOT NULL CHECK (practice_ms > 0),
     PRIMARY KEY (student_id, exercise_slug)
+) STRICT;
+
+-- The levels a student has reached in each exercise, one row for each, kept even if the
+-- exercise later slips back, since its level is worked out from recent answers. The best
+-- level reached sets how much the exercise pays, and some levels award gold once when
+-- first reached, which adds to the student's gold balance.
+CREATE TABLE levels_reached (
+    student_id TEXT NOT NULL REFERENCES students (id) ON DELETE CASCADE,
+    exercise_slug TEXT NOT NULL,
+    -- The level's class: accurate, or the speed it is fluent at.
+    level TEXT NOT NULL
+        CHECK (level IN ('accurate', 'bronze', 'silver', 'gold', 'platinum')),
+    -- Gold awarded for reaching it; 0 for levels that award none.
+    gold INTEGER NOT NULL CHECK (gold >= 0),
+    reached_at INTEGER NOT NULL,
+    PRIMARY KEY (student_id, exercise_slug, level)
 ) STRICT;

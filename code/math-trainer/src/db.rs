@@ -570,7 +570,7 @@ pub async fn days_since_practice(db: &SqlitePool, student_id: &str) -> sqlx::Res
 }
 
 /// SQL for a student's gold balance: the gold earned over all their answers, plus the gold
-/// awarded to them, less the gold spent in the store. `$student` is the SQL naming the
+/// awarded to them by hand and for reaching levels, less the gold spent in the store. `$student` is the SQL naming the
 /// student's id.
 macro_rules! gold_balance_sql {
     ($student:literal) => {
@@ -581,6 +581,8 @@ macro_rules! gold_balance_sql {
             $student,
             ") + (SELECT COALESCE(SUM(g.gold), 0) FROM gold_awards g WHERE g.student_id = ",
             $student,
+            ") + (SELECT COALESCE(SUM(l.gold), 0) FROM levels_reached l WHERE l.student_id = ",
+            $student,
             ") - (SELECT COALESCE(SUM(p.price), 0) FROM purchases p WHERE p.student_id = ",
             $student,
             ")"
@@ -589,7 +591,8 @@ macro_rules! gold_balance_sql {
 }
 
 /// The gold a student has to spend: all the gold their answers have earned, over all
-/// time, and all that has been awarded to them, less what they have spent in the store.
+/// time, and all that has been awarded to them, by hand or for reaching levels, less what
+/// they have spent in the store.
 pub async fn gold_balance(db: &SqlitePool, student_id: &str) -> sqlx::Result<i64> {
     sqlx::query_scalar(concat!("SELECT ", gold_balance_sql!("?1")))
         .bind(student_id)
@@ -864,6 +867,56 @@ pub async fn pace(
     .bind(student_id)
     .bind(exercise_slug)
     .fetch_optional(db)
+    .await
+}
+
+/// The levels a student has reached in each exercise, as exercise slugs and level classes
+/// (see `mastery::Level::class`).
+pub async fn levels_reached(db: &SqlitePool, student_id: &str) -> sqlx::Result<Vec<(String, String)>> {
+    sqlx::query_as("SELECT exercise_slug, level FROM levels_reached WHERE student_id = ?")
+        .bind(student_id)
+        .fetch_all(db)
+        .await
+}
+
+/// Records that a student reached `level`, a level class, in an exercise at time `at`, with
+/// the gold awarded for it. Returns whether it is new: a level already reached is not
+/// recorded, or awarded, again.
+pub async fn reach_level(
+    db: &SqlitePool,
+    student_id: &str,
+    exercise_slug: &str,
+    level: &str,
+    gold: u32,
+    at: i64,
+) -> sqlx::Result<bool> {
+    let inserted = sqlx::query(
+        "INSERT INTO levels_reached (student_id, exercise_slug, level, gold, reached_at) \
+         VALUES (?, ?, ?, ?, ?) \
+         ON CONFLICT (student_id, exercise_slug, level) DO NOTHING",
+    )
+    .bind(student_id)
+    .bind(exercise_slug)
+    .bind(level)
+    .bind(gold)
+    .bind(at)
+    .execute(db)
+    .await?;
+    Ok(inserted.rows_affected() == 1)
+}
+
+/// The levels reached during a practice session, in its exercise, from least to best, as
+/// level classes with the gold awarded for each.
+pub async fn session_levels(db: &SqlitePool, session_id: i64) -> sqlx::Result<Vec<(String, i64)>> {
+    sqlx::query_as(
+        "SELECT l.level, l.gold FROM levels_reached l \
+         JOIN practice_sessions s \
+           ON s.student_id = l.student_id AND s.exercise_slug = l.exercise_slug \
+         WHERE s.id = ? AND l.reached_at BETWEEN s.started_at AND s.ended_at \
+         ORDER BY l.reached_at, l.rowid",
+    )
+    .bind(session_id)
+    .fetch_all(db)
     .await
 }
 

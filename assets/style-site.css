@@ -97,6 +97,38 @@ main {
     background: var(--gold);
     box-shadow: inset 0 0 0 2px hsl(40 80% 42%);
 }
+/* What an exercise pays the student, as a multiplier of gold: a bright pill for a bonus,
+   for exercises they are still learning, and a quiet one for exercises they have
+   mastered, which pay less. */
+.gold-rate {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.05rem 0.45rem;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: normal;
+    text-transform: none;
+    white-space: nowrap;
+    vertical-align: middle;
+}
+.gold-rate .coin { width: 0.65rem; height: 0.65rem; box-shadow: inset 0 0 0 1.5px hsl(40 80% 42%); }
+.gold-rate.bonus {
+    color: hsl(40 90% 12%);
+    background: var(--gold);
+}
+.gold-rate.bonus .coin { background: hsl(46 100% 75%); }
+.gold-rate.reduced {
+    color: var(--text-muted);
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--border);
+}
+.gold-rate.reduced .coin { opacity: 0.6; }
+/* A level reached in a completed exercise, with the gold it awarded. */
+.level-up { margin: 0 0 0.75rem; font-size: 1.1rem; }
+.level-up .level-award { color: var(--gold); font-weight: 700; }
 .student-menu { position: relative; }
 .student-menu .student-name {
     padding: 0;

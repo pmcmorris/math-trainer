@@ -944,7 +944,12 @@ async fn skill(
                                 // Relative to the skill's page, one level below the root.
                                 a."button" href={ "../exercises/" (exercise.slug) } {
                                     span."practice-next-label" { "Practice next" }
-                                    span."exercise-name" { (exercise.name) }
+                                    span."exercise-name" {
+                                        (exercise.name)
+                                        @if let Some(progress) = &progress {
+                                            " " (rate_pill(challenge(progress, exercise)))
+                                        }
+                                    }
                                     span."exercise-facts" { (reason) }
                                 }
                             }
@@ -996,14 +1001,81 @@ fn next_exercise(
     Some((exercise, reason.to_string()))
 }
 
-/// How well a registered student knows each exercise, from all their practice.
+/// How well a registered student knows each exercise, from all their practice, with the
+/// best levels they have reached in each.
 async fn student_progress(db: &SqlitePool, student_id: &str) -> sqlx::Result<mastery::Progress> {
-    Ok(mastery::progress(
+    let mut progress = mastery::progress(
         db::recent_answers(db, student_id, mastery::RECENT_ANSWERS).await?,
         &db::practiced_exercises(db, student_id).await?,
         db::student_age(db, student_id).await?,
         db::now_ms(),
-    ))
+    );
+    for (slug, level) in db::levels_reached(db, student_id).await? {
+        if let Some(level) = mastery::Level::from_class(&level) {
+            progress.reached(&slug, level);
+        }
+    }
+    Ok(progress)
+}
+
+/// How much of a challenge an exercise is for a student with `progress`, which sets what it
+/// pays.
+fn challenge(progress: &mastery::Progress, exercise: &Exercise) -> gold::Challenge {
+    gold::Challenge::of(progress.of(exercise).best, progress.goal)
+}
+
+/// A level a student has newly reached in an exercise.
+struct LevelUp {
+    level: mastery::Level,
+    /// Gold awarded for it, and for any levels below it reached at the same time.
+    gold: u32,
+    /// The challenge the exercise is for the student now.
+    challenge: gold::Challenge,
+}
+
+/// Records the levels a student has reached in an exercise that they had not reached
+/// before, at time `at`, awarding gold for them; see [`gold::level_award`]. Returns the
+/// level now reached, if any is new.
+async fn reach_levels(
+    db: &SqlitePool,
+    student_id: &str,
+    exercise: &Exercise,
+    at: i64,
+) -> sqlx::Result<Option<LevelUp>> {
+    let progress = student_progress(db, student_id).await?;
+    let level = progress.of(exercise).level;
+    let mut new = false;
+    let mut gold = 0;
+    for reached in level.achievements_up_to() {
+        let award = gold::level_award(reached);
+        if db::reach_level(db, student_id, exercise.slug, reached.class(), award, at).await? {
+            new = true;
+            gold += award;
+        }
+    }
+    Ok(new.then(|| LevelUp {
+        level,
+        gold,
+        challenge: challenge(&progress, exercise),
+    }))
+}
+
+/// A pill showing what an exercise pays a student for its `challenge`: gold for a bonus,
+/// grey for less than usual.
+fn rate_pill(challenge: gold::Challenge) -> Markup {
+    html! {
+        span class={ "gold-rate " (rate_class(challenge)) } title=(challenge.explanation()) {
+            span."coin" aria-hidden="true" {}
+            span."visually-hidden" { "Pays " }
+            (challenge.label())
+            span."visually-hidden" { " gold." }
+        }
+    }
+}
+
+/// The class that styles a challenge's pill.
+fn rate_class(challenge: gold::Challenge) -> &'static str {
+    if challenge.is_bonus() { "bonus" } else { "reduced" }
 }
 
 /// The student's speed goal on a skill's page, with a key to the marks on the exercise
@@ -1063,12 +1135,14 @@ fn exercise_button(exercise: &Exercise, progress: Option<&mastery::Progress>) ->
     if exercise_progress.review_due {
         status.push_str(" Time to review.");
     }
+    let challenge = challenge(progress, exercise);
+    status.push_str(&format!(" Pays {} gold.", challenge.label()));
     html! {
         a.button.exercise."at-goal"[exercise_progress.at_goal()]."review-due"[exercise_progress.review_due]
             href={ "../exercises/" (exercise.slug) }
             title=(status)
         {
-            span."exercise-label" { (exercise.label) }
+            span."exercise-label" { (exercise.label) " " span aria-hidden="true" { (rate_pill(challenge)) } }
             span."exercise-status" aria-hidden="true" {
                 span class={ "level-badge " (exercise_progress.level.class()) } {}
                 span."status-bar" { span."status-fill" style={ "width: " (percent) "%" } {} }
@@ -1794,6 +1868,13 @@ async fn exercise(
         return Ok(Redirect::to("../").into_response());
     };
     let rewards = rewards(&db, &student).await?;
+    // What the exercise pays the student; the guest's practice isn't recorded, so it has
+    // no level to pay by.
+    let challenge = if student.id == db::GUEST_ID {
+        None
+    } else {
+        Some(challenge(&student_progress(&db, &student.id).await?, exercise))
+    };
     let Question { op, x, y } = exercise.random_question();
     let digits = exercise
         .answer(op, x, y)
@@ -1818,6 +1899,13 @@ async fn exercise(
         "errors": 0,
         "failed": false,
         "gold": 0,
+        // Gold awarded in the exercise for reaching levels.
+        "awarded": 0,
+        // What the exercise pays the student, shown as a pill in the nav bar, with its
+        // class and why; empty for the guest. A new level can change it.
+        "rate": challenge.map_or(String::new(), |challenge| challenge.label()),
+        "rateClass": challenge.map_or("", rate_class),
+        "rateTitle": challenge.map_or("", |challenge| challenge.explanation()),
         // The student's heat, which multiplies the gold they earn; shown as a flame in
         // the nav bar once it is above 1.
         "heat": rewards.map_or(1.0, |rewards| rewards.heat),
@@ -1872,7 +1960,8 @@ async fn exercise(
                 // Plays the sound of coins whenever an answer earns gold. Rewound first,
                 // so answers in quick succession each play it.
                 audio src={ (root) "assets/audio/loot_coins.ogg" } preload="auto"
-                    data-effect="$gold > $_goldHeard && ($_goldHeard = $gold, \
+                    data-effect="$gold + $awarded > $_goldHeard \
+                        && ($_goldHeard = $gold + $awarded, \
                         el.currentTime = 0, el.play().catch(() => {}))"
                 {}
             }),
@@ -1881,6 +1970,19 @@ async fn exercise(
                 span."gold-earned" {
                     span."gold-earned-label" { "Earned: " }
                     span."gold-earned-value" data-text="$gold" { "0" } " gold"
+                    @if let Some(challenge) = challenge {
+                        " "
+                        span class={ "gold-rate " (rate_class(challenge)) }
+                            title=(challenge.explanation())
+                            "data-attr:class"="'gold-rate ' + $rateClass"
+                            "data-attr:title"="$rateTitle"
+                        {
+                            span."coin" aria-hidden="true" {}
+                            span."visually-hidden" { "Pays " }
+                            span data-text="$rate" { (challenge.label()) }
+                            span."visually-hidden" { " gold." }
+                        }
+                    }
                     " " span."last-award" data-text="$lastAward" {}
                 }
             }),
@@ -2014,12 +2116,14 @@ fn number_pad(slug: &str, decimals: bool) -> Markup {
 /// the exercise is complete.
 const EXERCISE_SUMMARY_ID: &str = "exercise-summary";
 
-/// A summary of a completed exercise's answers: a chart of the digits per second of each
-/// question, totals in tiles, then the facts to work on, from the student's speed `goal`.
+/// A summary of a completed exercise's answers: the `levels` reached in it, with the gold
+/// awarded for each, a chart of the digits per second of each question, totals in tiles,
+/// then the facts to work on, from the student's speed `goal`.
 fn exercise_summary(
     exercise: &Exercise,
     answers: &[db::SessionAnswer],
     goal: mastery::Speed,
+    levels: &[(mastery::Level, i64)],
 ) -> Markup {
     // Failed questions earn no practice time and type no digits, so they count as no
     // speed at all, and are left out of the time an answer takes on average.
@@ -2062,6 +2166,15 @@ fn exercise_summary(
     let speed = total_digits as f64 * 1000.0 / total_practice_ms.max(1.0);
     html! {
         div #(EXERCISE_SUMMARY_ID) {
+            @for (level, gold) in levels {
+                p."level-up" {
+                    span aria-hidden="true" { "🎉 " }
+                    strong { (level.name()) } " reached!"
+                    @if *gold > 0 {
+                        " " span."level-award" { "+" (gold) " gold" }
+                    }
+                }
+            }
             figure."exercise-chart" {
                 figcaption { "Digits per second" }
                 (chart::rate_line("Digits per second for each question", &points, "digits per second"))
@@ -2193,6 +2306,9 @@ struct KeyPress {
     errors: u32,
     /// Gold earned in the exercise so far.
     gold: u32,
+    /// Gold awarded in the exercise so far for reaching levels.
+    #[serde(default)]
+    awarded: u32,
     /// Milliseconds from the question appearing to this key press, measured by the browser.
     elapsed: f64,
     // Key press state
@@ -2330,12 +2446,18 @@ async fn exercise_key(
         _ => None,
     };
     let value = gold::answer_value(pace_ms.unwrap_or_else(|| gold::starting_pace(expected.len())));
+    // It also pays by how much of a challenge the exercise is for the student; the guest's
+    // answers are always new to them.
+    let challenge = match session {
+        Some(_) if complete => challenge(&student_progress(&db, &student.id).await?, exercise),
+        _ => gold::Challenge::New,
+    };
     let gold = if failed {
         0
     } else {
         // A mistake means at least one wrong key, even if the count was lost.
         let errors = state.errors.max(u32::from(state.mistake));
-        gold::gold_for(value, expected.len(), errors, heat)
+        gold::gold_for(value, expected.len(), errors, heat, challenge)
     };
     // The heat after this answer's practice, for the nav bar's flame.
     let heat_after = practice_ms_today.map(|today| gold::heat(today + practice_ms));
@@ -2372,6 +2494,11 @@ async fn exercise_key(
             db::record_answer(&db, &answered, db::now_ms()).await?;
         }
     }
+    // A completed answer may bring the exercise to a new level.
+    let level_up = match session {
+        Some(_) if complete => reach_levels(&db, &student.id, exercise, db::now_ms()).await?,
+        _ => None,
+    };
     // The exercise's last question, answered or failed, completes it. A recorded exercise is
     // then summarized from its answers.
     let finished = (complete || failed) && state.question >= EXERCISE_QUESTIONS;
@@ -2379,7 +2506,12 @@ async fn exercise_key(
         Some(session_id) if finished => {
             let goal = student_progress(&db, &student.id).await?.goal;
             let answers = db::session_answers(&db, session_id).await?;
-            Some(exercise_summary(exercise, &answers, goal).into_string())
+            let levels: Vec<(mastery::Level, i64)> = db::session_levels(&db, session_id)
+                .await?
+                .into_iter()
+                .filter_map(|(level, gold)| Some((mastery::Level::from_class(&level)?, gold)))
+                .collect();
+            Some(exercise_summary(exercise, &answers, goal, &levels).into_string())
         }
         _ => None,
     };
@@ -2427,12 +2559,23 @@ async fn exercise_key(
         }
         // The question is over: show its answer, typed or failed, for a moment.
         if complete {
+            let mut last_award = format!("+{gold} ({} ms)", state.elapsed.floor());
             let mut signals = json!({
                 "answer": typed,
                 "gold": state.gold.saturating_add(gold),
-                "lastAward": format!("+{gold} ({} ms)", state.elapsed.floor()),
                 "answered": state.question,
             });
+            if let Some(level_up) = &level_up {
+                last_award.push_str(&format!(" · {} reached!", level_up.level.name()));
+                if level_up.gold > 0 {
+                    last_award.push_str(&format!(" +{} gold", level_up.gold));
+                }
+                signals["awarded"] = json!(state.awarded.saturating_add(level_up.gold));
+                signals["rate"] = json!(level_up.challenge.label());
+                signals["rateClass"] = json!(rate_class(level_up.challenge));
+                signals["rateTitle"] = json!(level_up.challenge.explanation());
+            }
+            signals["lastAward"] = json!(last_award);
             if let Some(heat) = heat_after {
                 signals["heat"] = json!(heat);
             }
@@ -2580,7 +2723,7 @@ fn rewards_view(rewards: Rewards) -> Markup {
         span."gold-balance".live[live] title="Gold" {
             span."coin" aria-hidden="true" {}
             span."visually-hidden" { "Gold: " }
-            span."gold-value" data-text=[live.then(|| format!("{gold} + $gold"))] {
+            span."gold-value" data-text=[live.then(|| format!("{gold} + $gold + $awarded"))] {
                 (gold)
             }
         }
@@ -2773,6 +2916,7 @@ mod tests {
             mistake,
             errors: u32::from(mistake),
             gold: 0,
+            awarded: 0,
             elapsed: 1200.0,
             key: key.to_string(),
             code: String::new(),
@@ -2923,9 +3067,10 @@ mod tests {
             db::AnswerTotals {
                 questions: 1,
                 clean: 0,
-                // Two digits are worth 50.5, and the wrong key multiplies that by 0.8:
-                // 40.4, rounded down.
-                gold: 40,
+                // Two digits are worth 50.5 to start, a new exercise pays 1.5 times that,
+                // and in a new exercise a wrong key multiplies it by 0.9: 68.175, rounded
+                // down.
+                gold: 68,
                 mean_ms: Some(1200.0)
             }
         );
@@ -3331,7 +3476,10 @@ mod tests {
         assert!(page.contains("Your speed goal"), "{page}");
         assert!(page.contains("At your Bronze goal."), "{page}");
         assert!(page.contains("1 of 12 at your goal"), "{page}");
-        assert!(page.contains(r#"title="Not started.""#), "{page}");
+        assert!(
+            page.contains(r#"title="Not started. Pays ×1.5 gold.""#),
+            "{page}"
+        );
 
         // The guest's practice is not recorded, so there is no progress to show.
         let page = skills_page(&db, db::GUEST_ID).await;
@@ -3341,6 +3489,89 @@ mod tests {
         assert!(!page.contains("Your speed goal"), "{page}");
         assert!(!page.contains("exercise-status"), "{page}");
         assert!(!page.contains("Practice next"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn reaching_levels_awards_gold_once_and_lowers_the_pay() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let exercise = find_exercise("mul-times-7").unwrap();
+        let progress = student_progress(&db, "erin").await.unwrap();
+        assert_eq!(challenge(&progress, exercise), gold::Challenge::New);
+
+        let practice = Practice {
+            questions: Some(100),
+            days_ago: 0,
+            minutes_ago: 0,
+            mistake_rate: 0.0,
+            seconds_per_digit: 0.6,
+            slow_facts: Vec::new(),
+            missed_facts: Vec::new(),
+        };
+        let simulated = simulate_exercise(&db, "erin", Some(exercise.slug), &practice)
+            .await
+            .unwrap();
+        // Accurate and then Bronze award gold; the faster speeds that follow award none.
+        assert_eq!(simulated.awarded, 3000);
+        let mut reached: Vec<String> = db::levels_reached(&db, "erin")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(slug, level)| format!("{slug} {level}"))
+            .collect();
+        reached.sort();
+        assert_eq!(
+            reached,
+            [
+                "mul-times-7 accurate",
+                "mul-times-7 bronze",
+                "mul-times-7 gold",
+                "mul-times-7 platinum",
+                "mul-times-7 silver"
+            ]
+        );
+        assert_eq!(
+            db::gold_balance(&db, "erin").await.unwrap(),
+            i64::from(simulated.gold + 3000)
+        );
+        // Erin's goal is Bronze, and times 7 is past it.
+        let progress = student_progress(&db, "erin").await.unwrap();
+        assert_eq!(challenge(&progress, exercise), gold::Challenge::PastGoal);
+
+        // Levels already reached award nothing again.
+        let simulated = simulate_exercise(&db, "erin", Some(exercise.slug), &practice)
+            .await
+            .unwrap();
+        assert_eq!(simulated.awarded, 0);
+
+        // A slower exercise later doesn't bring the bonus back: the best level reached
+        // sets the pay.
+        let slow = Practice {
+            questions: Some(60),
+            seconds_per_digit: 4.0,
+            ..practice
+        };
+        simulate_exercise(&db, "erin", Some(exercise.slug), &slow)
+            .await
+            .unwrap();
+        let progress = student_progress(&db, "erin").await.unwrap();
+        assert!(progress.of(exercise).level < mastery::Level::Fluent(mastery::Speed::Platinum));
+        assert_eq!(challenge(&progress, exercise), gold::Challenge::PastGoal);
+    }
+
+    #[test]
+    fn exercise_summaries_show_the_levels_reached() {
+        let exercise = find_exercise("mul-times-7").unwrap();
+        let levels = [
+            (mastery::Level::Accurate, 1000),
+            (mastery::Level::Fluent(mastery::Speed::Silver), 0),
+        ];
+        let summary = exercise_summary(exercise, &[], mastery::Speed::Bronze, &levels).into_string();
+        assert!(
+            summary.contains(r#"<strong>Accurate</strong> reached! <span class="level-award">+1000 gold</span>"#),
+            "{summary}"
+        );
+        assert!(summary.contains("<strong>Silver</strong> reached!</p>"), "{summary}");
     }
 
     #[tokio::test]
@@ -3358,10 +3589,10 @@ mod tests {
                 slow_facts: Vec::new(),
                 missed_facts: Vec::new(),
             };
-            earned += simulate_exercise(&db, "erin", Some("mul-times-7"), &practice)
+            let simulated = simulate_exercise(&db, "erin", Some("mul-times-7"), &practice)
                 .await
-                .unwrap()
-                .gold;
+                .unwrap();
+            earned += simulated.gold + simulated.awarded;
         }
         assert!(earned > 0);
         let page = skills_page(&db, "erin").await;

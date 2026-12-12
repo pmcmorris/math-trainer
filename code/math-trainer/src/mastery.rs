@@ -16,6 +16,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 use crate::{ALL_EXERCISES, Exercise, Op, db};
 
@@ -136,7 +137,23 @@ impl Level {
             .chain([Level::Accurate])
     }
 
-    /// The class that styles the level's badge.
+    /// The levels an exercise can reach beyond learning, from least to best, up to and
+    /// including this level: none for a level below accurate.
+    pub fn achievements_up_to(self) -> impl Iterator<Item = Level> {
+        let mut achievements: Vec<Level> = Level::achievements().collect();
+        achievements.reverse();
+        achievements.into_iter().filter(move |level| *level <= self)
+    }
+
+    /// The level with the class `class`, as [`Level::class`] gives it.
+    pub fn from_class(class: &str) -> Option<Level> {
+        [Level::NotStarted, Level::Learning]
+            .into_iter()
+            .chain(Level::achievements())
+            .find(|level| level.class() == class)
+    }
+
+    /// The class that styles the level's badge, which also names the level in the database.
     pub fn class(self) -> &'static str {
         match self {
             Level::NotStarted => "not-started",
@@ -213,6 +230,9 @@ fn fact_level(answers: &[Answer]) -> Level {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExerciseProgress {
     pub level: Level,
+    /// The best level the exercise has ever been at: its level now, or a better one
+    /// reached before, if it has since slipped back.
+    pub best: Level,
     /// How close the exercise is to the student's speed goal, from 0 to 1, which is reached.
     pub toward_goal: f64,
     /// Whether the exercise is accurate or better but has not been practiced for
@@ -314,6 +334,17 @@ impl Progress {
             .expect("every exercise is in ALL_EXERCISES");
         self.exercises[index]
     }
+
+    /// Notes that an exercise has been at `level` before, for its best level.
+    pub fn reached(&mut self, exercise_slug: &str, level: Level) {
+        if let Some(index) = ALL_EXERCISES
+            .iter()
+            .position(|other| other.slug == exercise_slug)
+        {
+            let progress = &mut self.exercises[index];
+            progress.best = progress.best.max(level);
+        }
+    }
 }
 
 /// Works out a student's progress from their [`RECENT_ANSWERS`] most recent answers to
@@ -346,11 +377,11 @@ pub fn progress(
                 answered_at: answer.answered_at,
             });
     }
-    let facts: Vec<Vec<FactKey>> = ALL_EXERCISES.iter().map(exercise_facts).collect();
-    let judged: Vec<Judged> = facts
+    let judged: Vec<Judged> = FACTS
         .iter()
-        .map(|keys| {
-            let counted = counted_answers(keys, &facts, &given);
+        .zip(CONTEXTS.iter())
+        .map(|(keys, contexts)| {
+            let counted = counted_answers(keys, contexts, &given);
             Judged::of(keys, &counted)
         })
         .collect();
@@ -369,6 +400,7 @@ pub fn progress(
         .zip(levels)
         .map(|(judged, level)| ExerciseProgress {
             level,
+            best: level,
             toward_goal: judged.toward(Level::Fluent(goal)),
             review_due: level >= Level::Accurate
                 && judged
@@ -379,23 +411,43 @@ pub fn progress(
     Progress { goal, exercises }
 }
 
+/// The facts of each exercise, in the order of [`ALL_EXERCISES`]. They never change, so
+/// they are worked out once.
+static FACTS: LazyLock<Vec<Vec<FactKey>>> =
+    LazyLock::new(|| ALL_EXERCISES.iter().map(exercise_facts).collect());
+
+/// For each exercise, in the order of [`ALL_EXERCISES`], the slugs of the exercises whose
+/// answers count toward it: those whose facts include all of its own, itself among them.
+/// Recalling a fact among more facts is at least as hard, so it counts; recalling it among
+/// fewer, or other, facts does not.
+static CONTEXTS: LazyLock<Vec<Vec<&'static str>>> = LazyLock::new(|| {
+    FACTS
+        .iter()
+        .map(|keys| {
+            ALL_EXERCISES
+                .iter()
+                .zip(FACTS.iter())
+                .filter(|(_, other)| {
+                    let other: HashSet<&FactKey> = other.iter().collect();
+                    keys.iter().all(|key| other.contains(key))
+                })
+                .map(|(exercise, _)| exercise.slug)
+                .collect()
+        })
+        .collect()
+});
+
 /// The answers that count toward an exercise with the facts `keys`, newest first and at most
-/// [`RECENT_ANSWERS`] for each fact: those `given` in any exercise whose `facts` include all
-/// of the exercise's, the exercise itself among them. Recalling a fact among more facts is at
-/// least as hard, so it counts; recalling it among fewer, or other, facts does not.
+/// [`RECENT_ANSWERS`] for each fact: those `given` in the exercises `contexts`, the
+/// exercises whose answers count toward it (see [`CONTEXTS`]).
 fn counted_answers(
     keys: &[FactKey],
-    facts: &[Vec<FactKey>],
+    contexts: &[&str],
     given: &HashMap<String, HashMap<FactKey, Vec<Answer>>>,
 ) -> HashMap<FactKey, Vec<Answer>> {
-    let contexts: Vec<&HashMap<FactKey, Vec<Answer>>> = ALL_EXERCISES
+    let contexts: Vec<&HashMap<FactKey, Vec<Answer>>> = contexts
         .iter()
-        .zip(facts)
-        .filter(|(_, other)| {
-            let other: HashSet<&FactKey> = other.iter().collect();
-            keys.iter().all(|key| other.contains(key))
-        })
-        .filter_map(|(exercise, _)| given.get(exercise.slug))
+        .filter_map(|slug| given.get(*slug))
         .collect();
     let mut counted = HashMap::new();
     for key in keys {
@@ -457,6 +509,32 @@ fn exercise_facts(exercise: &Exercise) -> Vec<FactKey> {
 mod tests {
     use super::*;
     use crate::find_exercise;
+
+    #[test]
+    fn levels_are_named_by_their_class() {
+        for level in [Level::NotStarted, Level::Learning]
+            .into_iter()
+            .chain(Level::achievements())
+        {
+            assert_eq!(Level::from_class(level.class()), Some(level));
+        }
+        assert_eq!(Level::from_class("tin"), None);
+    }
+
+    #[test]
+    fn achievements_go_up_to_a_level() {
+        let up_to = |level: Level| level.achievements_up_to().collect::<Vec<_>>();
+        assert!(up_to(Level::Learning).is_empty());
+        assert_eq!(up_to(Level::Accurate), [Level::Accurate]);
+        assert_eq!(
+            up_to(Level::Fluent(Speed::Silver)),
+            [
+                Level::Accurate,
+                Level::Fluent(Speed::Bronze),
+                Level::Fluent(Speed::Silver)
+            ]
+        );
+    }
 
     const NOW: i64 = 1_000 * DAY_MS;
 
