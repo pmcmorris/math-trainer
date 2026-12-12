@@ -1,6 +1,6 @@
 //! How much gold an answer earns:
 //!
-//! `floor(accuracy × speed × heat × difficulty × value)`
+//! `floor(accuracy × heat × difficulty × value)`
 //!
 //! An answer's value adapts to the student, so that answering at their own pace earns
 //! [`GOLD_PER_MINUTE`] before the other factors. Each factor is worked out by its
@@ -26,13 +26,13 @@ const HEAT_PRACTICE_MS: f64 = 12.0 * 60_000.0;
 /// Heat added once a student has practiced [`HEAT_PRACTICE_MS`] in a day.
 const HEAT_FOR_PRACTICE: f64 = 0.5;
 
-/// Gold for an answer worth `value`, with `digits` digits, typed in `elapsed_ms`
-/// milliseconds after `errors` wrong keys, by a student with `heat`. A failed question
-/// earns none, which is up to the caller.
-pub fn gold_for(value: f64, elapsed_ms: f64, digits: usize, errors: u32, heat: f64) -> u32 {
+/// Gold for an answer worth `value`, with `digits` digits, typed after `errors` wrong
+/// keys, by a student with `heat`. How long the answer took plays no part beyond the
+/// student's pace, which sets `value`. A failed question earns none, which is up to the
+/// caller.
+pub fn gold_for(value: f64, digits: usize, errors: u32, heat: f64) -> u32 {
     let digits = digits.max(1);
     let gold = accuracy_factor(errors, digits)
-        * speed_factor(elapsed_ms / digits as f64)
         * heat
         * difficulty_factor()
         * value;
@@ -73,13 +73,6 @@ fn accuracy_factor(errors: u32, digits: usize) -> f64 {
     }
 }
 
-/// By the time an answer took for each digit, in milliseconds: 0.8 over 3 seconds, and 1
-/// otherwise. Faster answers earn no more, since an answer's value already follows the
-/// student's pace.
-fn speed_factor(ms_per_digit: f64) -> f64 {
-    if ms_per_digit > 3000.0 { 0.8 } else { 1.0 }
-}
-
 /// How hard the question is for the student. Always 1 for now; later, harder exercises
 /// for the student's level will earn more.
 fn difficulty_factor() -> f64 {
@@ -116,14 +109,6 @@ mod tests {
     }
 
     #[test]
-    fn only_slow_answers_earn_less() {
-        assert_eq!(speed_factor(3500.0), 0.8);
-        assert_eq!(speed_factor(3000.0), 1.0);
-        assert_eq!(speed_factor(1100.0), 1.0);
-        assert_eq!(speed_factor(100.0), 1.0);
-    }
-
-    #[test]
     fn heat_rises_after_12_minutes_of_practice_in_a_day() {
         assert_eq!(heat(0.0), 1.0);
         assert_eq!(heat(11.9 * 60_000.0), 1.0);
@@ -134,12 +119,11 @@ mod tests {
 
     #[test]
     fn gold_multiplies_the_factors_and_rounds_down() {
-        assert_eq!(gold_for(25.5, 2500.0, 1, 0, 1.0), 25);
-        assert_eq!(gold_for(25.5, 4000.0, 1, 0, 1.0), 20);
-        assert_eq!(gold_for(50.5, 2250.0, 2, 1, 1.0), 40);
-        assert_eq!(gold_for(50.5, 2250.0, 2, 0, 1.5), 75);
+        assert_eq!(gold_for(25.5, 1, 0, 1.0), 25);
+        assert_eq!(gold_for(50.5, 2, 1, 1.0), 40);
+        assert_eq!(gold_for(50.5, 2, 0, 1.5), 75);
         // As many wrong keys as digits earns nothing.
-        assert_eq!(gold_for(50.5, 2250.0, 2, 2, 1.5), 0);
+        assert_eq!(gold_for(50.5, 2, 2, 1.5), 0);
     }
 
     #[test]

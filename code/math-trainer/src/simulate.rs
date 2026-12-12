@@ -213,7 +213,7 @@ pub async fn simulate_exercise(
                     .unwrap_or_else(|| gold::starting_pace(digits));
                 let value = gold::answer_value(pace_ms);
                 let heat = gold::heat(practice_ms_today);
-                let gold = gold::gold_for(value, elapsed_ms, digits, errors, heat);
+                let gold = gold::gold_for(value, digits, errors, heat);
                 practice_ms_today += practice_ms;
                 let answered = db::Answered {
                     question: asked(number, question),

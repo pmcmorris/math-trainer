@@ -2335,7 +2335,7 @@ async fn exercise_key(
     } else {
         // A mistake means at least one wrong key, even if the count was lost.
         let errors = state.errors.max(u32::from(state.mistake));
-        gold::gold_for(value, state.elapsed, expected.len(), errors, heat)
+        gold::gold_for(value, expected.len(), errors, heat)
     };
     // The heat after this answer's practice, for the nav bar's flame.
     let heat_after = practice_ms_today.map(|today| gold::heat(today + practice_ms));
