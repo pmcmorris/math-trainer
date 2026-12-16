@@ -2,7 +2,7 @@
 -- and the wrong keys they produce, gold awarded to them, and what they buy in the store.
 -- Statistics such as accuracy, speed, practice time and gold balance are derived from
 -- these rows rather than stored; only each student's pace in each exercise, a rolling
--- average, and the levels they have reached in it are kept.
+-- average, the exercises whose goal they have reached, and their bonuses are kept.
 --
 -- Conventions:
 -- - Times are INTEGER Unix milliseconds (UTC).
@@ -150,18 +150,42 @@ CREATE TABLE answer_paces (
     PRIMARY KEY (student_id, exercise_slug)
 ) STRICT;
 
--- The levels a student has reached in each exercise, one row for each, kept even if the
--- exercise later slips back, since its level is worked out from recent answers. The best
--- level reached sets how much the exercise pays, and some levels award gold once when
--- first reached, which adds to the student's gold balance.
-CREATE TABLE levels_reached (
+-- The exercises whose accuracy goal a student has reached, one row for each, kept even if
+-- the exercise later slips back, since progress is worked out from recent answers.
+-- Reaching an exercise's goal the first time awards gold, which adds to the student's
+-- gold balance.
+CREATE TABLE goals_reached (
     student_id TEXT NOT NULL REFERENCES students (id) ON DELETE CASCADE,
     exercise_slug TEXT NOT NULL,
-    -- The level's class: accurate, or the speed it is fluent at.
-    level TEXT NOT NULL
-        CHECK (level IN ('accurate', 'bronze', 'silver', 'gold', 'platinum')),
-    -- Gold awarded for reaching it; 0 for levels that award none.
     gold INTEGER NOT NULL CHECK (gold >= 0),
     reached_at INTEGER NOT NULL,
-    PRIMARY KEY (student_id, exercise_slug, level)
+    PRIMARY KEY (student_id, exercise_slug)
+) STRICT;
+
+-- A bonus the coach has given a student on an exercise, which lasts only the day it is
+-- given, in the server's time zone. Completing the exercise uses up the lowest bonus
+-- waiting on it, paying gold for it, which adds to the student's gold balance.
+CREATE TABLE bonuses (
+    id INTEGER PRIMARY KEY,
+    student_id TEXT NOT NULL REFERENCES students (id) ON DELETE CASCADE,
+    exercise_slug TEXT NOT NULL,
+    -- What the bonus multiplies the gold earned in the exercise by, such as 1.5.
+    factor REAL NOT NULL CHECK (factor > 1),
+    given_at INTEGER NOT NULL,
+    -- The session that used the bonus up, and the gold it paid; both empty while it waits.
+    session_id INTEGER REFERENCES practice_sessions (id) ON DELETE SET NULL,
+    used_at INTEGER,
+    gold INTEGER CHECK (gold >= 0),
+    CHECK ((used_at IS NULL) = (gold IS NULL))
+) STRICT;
+
+CREATE INDEX bonuses_student_exercise ON bonuses (student_id, exercise_slug);
+
+-- The days the coach has given a student their bonuses, in the server's time zone, so it
+-- gives them once a day.
+CREATE TABLE coach_days (
+    student_id TEXT NOT NULL REFERENCES students (id) ON DELETE CASCADE,
+    -- The day, as YYYY-MM-DD.
+    day TEXT NOT NULL,
+    PRIMARY KEY (student_id, day)
 ) STRICT;

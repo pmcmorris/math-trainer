@@ -193,23 +193,6 @@ pub async fn set_hand(db: &SqlitePool, id: &str, hand: Hand) -> anyhow::Result<(
     Ok(())
 }
 
-/// A student's age in whole years, in the server's time zone, if their birth month is
-/// known. Ages are counted in months, so a student turns a year older at the start of
-/// their birth month.
-pub async fn student_age(db: &SqlitePool, id: &str) -> sqlx::Result<Option<u32>> {
-    let months: Option<i64> = sqlx::query_scalar(
-        "SELECT CAST(strftime('%Y', 'now', 'localtime') AS INTEGER) * 12 \
-             + CAST(strftime('%m', 'now', 'localtime') AS INTEGER) \
-             - (birth_year * 12 + birth_month) \
-         FROM students WHERE id = ?",
-    )
-    .bind(id)
-    .fetch_optional(db)
-    .await?
-    .flatten();
-    Ok(months.and_then(|months| u32::try_from(months / 12).ok()))
-}
-
 /// Starts a practice session for a student on an exercise at time `at`, returning its id.
 pub async fn start_session(
     db: &SqlitePool,
@@ -612,7 +595,7 @@ pub async fn days_since_practice(db: &SqlitePool, student_id: &str) -> sqlx::Res
 }
 
 /// SQL for a student's gold balance: the gold earned over all their answers, plus the gold
-/// awarded to them by hand and for reaching levels, less the gold spent in the store. `$student` is the SQL naming the
+/// awarded to them by hand, for reaching goals and for bonuses, less the gold spent in the store. `$student` is the SQL naming the
 /// student's id.
 macro_rules! gold_balance_sql {
     ($student:literal) => {
@@ -623,7 +606,9 @@ macro_rules! gold_balance_sql {
             $student,
             ") + (SELECT COALESCE(SUM(g.gold), 0) FROM gold_awards g WHERE g.student_id = ",
             $student,
-            ") + (SELECT COALESCE(SUM(l.gold), 0) FROM levels_reached l WHERE l.student_id = ",
+            ") + (SELECT COALESCE(SUM(r.gold), 0) FROM goals_reached r WHERE r.student_id = ",
+            $student,
+            ") + (SELECT COALESCE(SUM(b.gold), 0) FROM bonuses b WHERE b.student_id = ",
             $student,
             ") - (SELECT COALESCE(SUM(p.price), 0) FROM purchases p WHERE p.student_id = ",
             $student,
@@ -633,7 +618,7 @@ macro_rules! gold_balance_sql {
 }
 
 /// The gold a student has to spend: all the gold their answers have earned, over all
-/// time, and all that has been awarded to them, by hand or for reaching levels, less what
+/// time, and all that has been awarded to them, by hand, for reaching goals or for bonuses, less what
 /// they have spent in the store.
 pub async fn gold_balance(db: &SqlitePool, student_id: &str) -> sqlx::Result<i64> {
     sqlx::query_scalar(concat!("SELECT ", gold_balance_sql!("?1")))
@@ -910,47 +895,6 @@ pub async fn recent_fact_answers(
     .await
 }
 
-/// One of a student's most recent answers in an exercise, for judging an exercise whose
-/// questions test several facts each.
-#[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
-pub struct RecentExerciseAnswer {
-    pub exercise_slug: String,
-    /// Milliseconds the answer took for each digit; see [`ms_per_digit_sql`].
-    pub ms_per_digit: f64,
-    /// Whether a wrong key was pressed.
-    pub mistake: bool,
-    /// When it was answered, in Unix milliseconds.
-    pub answered_at: i64,
-}
-
-/// A student's `count` most recent answers in each exercise, over all time, newest first
-/// within each exercise.
-pub async fn recent_exercise_answers(
-    db: &SqlitePool,
-    student_id: &str,
-    count: u32,
-) -> sqlx::Result<Vec<RecentExerciseAnswer>> {
-    sqlx::query_as(concat!(
-        "SELECT exercise_slug, ms_per_digit, mistake, answered_at FROM ( \
-             SELECT s.exercise_slug, ",
-        ms_per_digit_sql!(),
-        " AS ms_per_digit, a.mistake, a.answered_at, \
-                 ROW_NUMBER() OVER ( \
-                     PARTITION BY s.exercise_slug ORDER BY a.answered_at DESC, a.id DESC \
-                 ) AS recent \
-             FROM answers a JOIN practice_sessions s ON s.id = a.session_id \
-             WHERE s.student_id = ?1 \
-         ) \
-         WHERE recent <= ?2 \
-         ORDER BY exercise_slug, recent",
-    ))
-    .bind(student_id)
-    .bind(count)
-    .bind(crate::MAX_PRACTICE_PER_DIGIT_MS)
-    .fetch_all(db)
-    .await
-}
-
 /// A student's pace in an exercise, in milliseconds of practice an answer, if they have
 /// answered any of its questions.
 pub async fn pace(
@@ -967,37 +911,23 @@ pub async fn pace(
     .await
 }
 
-/// The levels a student has reached in each exercise, as exercise slugs and level classes
-/// (see `mastery::Level::class`).
-pub async fn levels_reached(
-    db: &SqlitePool,
-    student_id: &str,
-) -> sqlx::Result<Vec<(String, String)>> {
-    sqlx::query_as("SELECT exercise_slug, level FROM levels_reached WHERE student_id = ?")
-        .bind(student_id)
-        .fetch_all(db)
-        .await
-}
-
-/// Records that a student reached `level`, a level class, in an exercise at time `at`, with
-/// the gold awarded for it. Returns whether it is new: a level already reached is not
-/// recorded, or awarded, again.
-pub async fn reach_level(
+/// Records that a student reached the accuracy goal of an exercise at time `at`, awarding
+/// `gold` for it. Returns whether it is new: a goal already reached is not recorded, or
+/// awarded, again.
+pub async fn reach_goal(
     db: &SqlitePool,
     student_id: &str,
     exercise_slug: &str,
-    level: &str,
     gold: u32,
     at: i64,
 ) -> sqlx::Result<bool> {
     let inserted = sqlx::query(
-        "INSERT INTO levels_reached (student_id, exercise_slug, level, gold, reached_at) \
-         VALUES (?, ?, ?, ?, ?) \
-         ON CONFLICT (student_id, exercise_slug, level) DO NOTHING",
+        "INSERT INTO goals_reached (student_id, exercise_slug, gold, reached_at) \
+         VALUES (?, ?, ?, ?) \
+         ON CONFLICT (student_id, exercise_slug) DO NOTHING",
     )
     .bind(student_id)
     .bind(exercise_slug)
-    .bind(level)
     .bind(gold)
     .bind(at)
     .execute(db)
@@ -1005,19 +935,125 @@ pub async fn reach_level(
     Ok(inserted.rows_affected() == 1)
 }
 
-/// The levels reached during a practice session, in its exercise, from least to best, as
-/// level classes with the gold awarded for each.
-pub async fn session_levels(db: &SqlitePool, session_id: i64) -> sqlx::Result<Vec<(String, i64)>> {
-    sqlx::query_as(
-        "SELECT l.level, l.gold FROM levels_reached l \
+/// The gold awarded for reaching the goal of a practice session's exercise during the
+/// session, if it was reached then.
+pub async fn session_goal(db: &SqlitePool, session_id: i64) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar(
+        "SELECT r.gold FROM goals_reached r \
          JOIN practice_sessions s \
-           ON s.student_id = l.student_id AND s.exercise_slug = l.exercise_slug \
-         WHERE s.id = ? AND l.reached_at BETWEEN s.started_at AND s.ended_at \
-         ORDER BY l.reached_at, l.rowid",
+           ON s.student_id = r.student_id AND s.exercise_slug = r.exercise_slug \
+         WHERE s.id = ? AND r.reached_at BETWEEN s.started_at AND s.ended_at",
     )
     .bind(session_id)
+    .fetch_optional(db)
+    .await
+}
+
+/// A bonus waiting on an exercise.
+#[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
+pub struct Bonus {
+    pub id: i64,
+    pub exercise_slug: String,
+    pub factor: f64,
+}
+
+/// The bonuses waiting for a student at time `at`, on every exercise: those given that day,
+/// in the server's time zone, and not yet used up, since bonuses last only the day they are
+/// given. Lowest factor first, so the first on each exercise is the one completing it uses.
+pub async fn waiting_bonuses(
+    db: &SqlitePool,
+    student_id: &str,
+    at: i64,
+) -> sqlx::Result<Vec<Bonus>> {
+    sqlx::query_as(
+        "SELECT id, exercise_slug, factor FROM bonuses \
+         WHERE student_id = ?1 AND used_at IS NULL \
+           AND date(given_at / 1000, 'unixepoch', 'localtime') \
+             = date(?2 / 1000, 'unixepoch', 'localtime') \
+         ORDER BY factor, id",
+    )
+    .bind(student_id)
+    .bind(at)
     .fetch_all(db)
     .await
+}
+
+/// Records that a session used up a bonus at time `at`, paying `gold` for it.
+pub async fn use_bonus(
+    db: &SqlitePool,
+    bonus_id: i64,
+    session_id: i64,
+    gold: u32,
+    at: i64,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE bonuses SET session_id = ?, used_at = ?, gold = ? WHERE id = ?")
+        .bind(session_id)
+        .bind(at)
+        .bind(gold)
+        .bind(bonus_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// The bonus a practice session used up, if any, as its factor and the gold it paid.
+pub async fn session_bonus(db: &SqlitePool, session_id: i64) -> sqlx::Result<Option<(f64, i64)>> {
+    sqlx::query_as("SELECT factor, gold FROM bonuses WHERE session_id = ?")
+        .bind(session_id)
+        .fetch_optional(db)
+        .await
+}
+
+/// Whether the coach has given a student their bonuses on the day, in the server's time
+/// zone, of the time `at`.
+pub async fn coached_on(db: &SqlitePool, student_id: &str, at: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM coach_days \
+             WHERE student_id = ? AND day = date(? / 1000, 'unixepoch', 'localtime'))",
+    )
+    .bind(student_id)
+    .bind(at)
+    .fetch_one(db)
+    .await
+}
+
+/// Gives a student `bonuses`, as exercise slugs and factors, at time `at`, unless the coach
+/// has already given them their bonuses that day, in the server's time zone. Returns whether
+/// they were given.
+pub async fn give_bonuses(
+    db: &SqlitePool,
+    student_id: &str,
+    bonuses: &[(&str, f64)],
+    at: i64,
+) -> sqlx::Result<bool> {
+    let mut tx = db.begin().await?;
+    let new_day = sqlx::query(
+        "INSERT INTO coach_days (student_id, day) \
+         VALUES (?, date(? / 1000, 'unixepoch', 'localtime')) \
+         ON CONFLICT (student_id, day) DO NOTHING",
+    )
+    .bind(student_id)
+    .bind(at)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        == 1;
+    if new_day {
+        for (exercise_slug, factor) in bonuses {
+            sqlx::query(
+                "INSERT INTO bonuses (student_id, exercise_slug, factor, given_at) \
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(student_id)
+            .bind(exercise_slug)
+            .bind(factor)
+            .bind(at)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(new_day)
 }
 
 /// The current time in Unix milliseconds, as times are stored.
@@ -1030,27 +1066,6 @@ pub fn now_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn ages_come_from_birth_months() {
-        let db = open_in_memory().await.unwrap();
-        add_student(&db, "erin", "Erin").await.unwrap();
-        assert_eq!(student_age(&db, "erin").await.unwrap(), None);
-        // Born this month eight years ago, so eight from the start of the month.
-        let (year, month): (i64, i64) = sqlx::query_as(
-            "SELECT CAST(strftime('%Y', 'now', 'localtime') AS INTEGER), \
-                 CAST(strftime('%m', 'now', 'localtime') AS INTEGER)",
-        )
-        .fetch_one(&db)
-        .await
-        .unwrap();
-        set_birth_month(&db, "erin", (year - 8) as u16, month as u8)
-            .await
-            .unwrap();
-        assert_eq!(student_age(&db, "erin").await.unwrap(), Some(8));
-        assert!(set_birth_month(&db, "nobody", 2016, 4).await.is_err());
-        assert!(set_birth_month(&db, "erin", 2016, 13).await.is_err());
-    }
 
     #[tokio::test]
     async fn added_students_are_found_and_listed_by_name() {
@@ -1253,13 +1268,6 @@ mod tests {
                 ("add_carry_one_4_0".to_string(), true),
             ]
         );
-        let exercise: Vec<String> = recent_exercise_answers(&db, "erin", 1)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|answer| answer.exercise_slug)
-            .collect();
-        assert_eq!(exercise, ["add-double-single-carry"]);
     }
 
     #[tokio::test]
@@ -1548,5 +1556,61 @@ mod tests {
         assert!(award_gold(&db, "erin", 0, None, now).await.is_err());
         assert!(award_gold(&db, "nobody", 100, None, now).await.is_err());
         assert!(award_gold(&db, GUEST_ID, 100, None, now).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn goals_award_gold_once() {
+        let db = open_in_memory().await.unwrap();
+        add_student(&db, "erin", "Erin").await.unwrap();
+        let now = now_ms();
+        assert!(
+            reach_goal(&db, "erin", "mul-times-7", 1000, now)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !reach_goal(&db, "erin", "mul-times-7", 1000, now)
+                .await
+                .unwrap()
+        );
+        assert_eq!(gold_balance(&db, "erin").await.unwrap(), 1000);
+    }
+
+    #[tokio::test]
+    async fn the_coach_gives_bonuses_once_a_day_and_sessions_use_them() {
+        let db = open_in_memory().await.unwrap();
+        add_student(&db, "erin", "Erin").await.unwrap();
+        let now = now_ms();
+        assert!(!coached_on(&db, "erin", now).await.unwrap());
+        let bonuses = [("mul-times-7", 1.5), ("mul-times-7", 1.25)];
+        assert!(give_bonuses(&db, "erin", &bonuses, now).await.unwrap());
+        assert!(coached_on(&db, "erin", now).await.unwrap());
+        assert!(!give_bonuses(&db, "erin", &bonuses, now).await.unwrap());
+        // Lowest factor first.
+        let waiting = waiting_bonuses(&db, "erin", now).await.unwrap();
+        assert_eq!(waiting.len(), 2);
+        assert_eq!(waiting[0].factor, 1.25);
+
+        let session = start_session(&db, "erin", "mul-times-7", now)
+            .await
+            .unwrap();
+        use_bonus(&db, waiting[0].id, session, 200, now)
+            .await
+            .unwrap();
+        assert_eq!(waiting_bonuses(&db, "erin", now).await.unwrap().len(), 1);
+        assert_eq!(
+            session_bonus(&db, session).await.unwrap(),
+            Some((1.25, 200))
+        );
+        assert_eq!(gold_balance(&db, "erin").await.unwrap(), 200);
+        // A day later the bonus left over is gone, and the coach gives bonuses again.
+        let tomorrow = now + 24 * 60 * 60 * 1000;
+        assert!(
+            waiting_bonuses(&db, "erin", tomorrow)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!coached_on(&db, "erin", tomorrow).await.unwrap());
     }
 }

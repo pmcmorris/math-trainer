@@ -45,13 +45,12 @@ Persistent data, such as students, progress, statistics, and practice sessions, 
 - Backups use the SQLite backup API, `VACUUM INTO`, or a streaming tool such as Litestream, never a plain copy of the database file while the server is running.
 - Revisit this decision, most likely in favor of PostgreSQL, if the service must run as more than one instance or across more than one host.
 
-### Judge mastery per fact against fixed speed goals
-A student's mastery of an exercise is worked out from their recent answers to each of its facts, not stored and not tracked per exercise.
+### Measure progress per fact against a fixed accuracy goal
+A student's progress in an exercise is worked out from their recent answers to each of its facts, not stored and not tracked per exercise.
 - Facts are tracked for each student whichever exercise or test asks them, so every answer that tests a fact counts toward each exercise that asks it; each answer records the facts it tested, with a mistake against each fact whose digits had a wrong key.
-- An exercise whose questions test several facts each, such as column addition, is judged from its own recent answers as a whole, since it asks too many different questions to judge one by one.
 - Accuracy is worked out from however many recent answers there are, with one more counted as a mistake while there are too few, rather than waiting for a minimum number of answers.
-- Mastery is measured against fixed speeds rather than the student's own average, so an exercise can be achieved; the student's average is still used to pick their weakest facts.
-- Each student's speed goal comes from their age and how far they have advanced, so it is worked out rather than set by hand.
+- The goal is a fixed accuracy on every fact an exercise covers, rather than the student's own average, so an exercise can be achieved; progress sums each fact's accuracy up to the goal, so a strong fact never makes up for a weak one.
+- Exercises have no levels and no speed goals; speed is still used to pick a student's weakest facts.
 - Exercises are recommended, never locked.
 
 ### Make questions from the facts they test
@@ -70,7 +69,9 @@ Gold is paid so that a student earns a fixed amount per minute of practice befor
 - Only a rolling average of each student's practice time an answer in each exercise is stored, not the answer times it comes from, and each answer updates it.
 - Store prices are set in gold per minute of practice, which this keeps steady.
 
-### Pay more for exercises a student has yet to master
-Each exercise multiplies the gold it pays by how much of a challenge it is for the student, from the best level they have reached in it against their speed goal, and reaching a level awards gold once, so gold leads students on to harder exercises rather than rewarding easy ones.
-- The best level reached is stored, unlike levels themselves, which are worked out from recent answers, so letting an exercise slip back never brings its bonus back.
-- The multiplier is personal to each student, rather than a fixed difficulty rating for each exercise.
+### Lead students on with bonuses a coach hands out
+Gold is multiplied by bonuses that a coach gives each student once a day on the exercises they most need, rather than by a lasting multiplier for each exercise, so gold leads students where the coach decides.
+- The coach runs on a student's first visit of the day rather than as a scheduled job, and bonuses last only that day, to reward daily practice.
+- A bonus pays on completing the exercise, from the gold earned in it, rather than on each answer, so leaving an exercise unfinished earns nothing from it.
+- Only one bonus is active at a time: completing an exercise uses up the lowest waiting on it.
+- Reaching an exercise's accuracy goal awards gold once; the goals reached are stored so that letting an exercise slip back never awards it again.

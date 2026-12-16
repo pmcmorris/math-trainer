@@ -7,14 +7,8 @@
     --text-muted: hsl(215 20% 65%);
     --accent: hsl(212 95% 65%);
     --error: hsl(0 85% 66%);
-    /* Levels an exercise can reach, from learning to the fastest speed. */
-    --learning: hsl(38 92% 60%);
-    --accurate: hsl(200 70% 58%);
-    --bronze: hsl(26 60% 52%);
-    --silver: hsl(215 15% 76%);
     --gold: hsl(46 95% 56%);
-    --platinum: hsl(180 55% 82%);
-    /* An exercise at the student's speed goal. */
+    /* An exercise at the student's accuracy goal. */
     --done: hsl(145 60% 50%);
 }
 /* Set here as well as on the body, since the body's container query below stops its
@@ -127,8 +121,8 @@ main {
 }
 .gold-rate.reduced .coin { opacity: 0.6; }
 /* A level reached in a completed exercise, with the gold it awarded. */
-.level-up { margin: 0 0 0.75rem; font-size: 1.1rem; }
-.level-up .level-award { color: var(--gold); font-weight: 700; }
+.award { margin: 0 0 0.75rem; font-size: 1.1rem; }
+.award .award-gold { color: var(--gold); font-weight: 700; }
 .student-menu { position: relative; }
 .student-menu .student-name {
     padding: 0;
@@ -430,12 +424,10 @@ button:disabled:hover { border-color: var(--border); }
     clip-path: inset(50%);
     white-space: nowrap;
 }
-/* The student's speed goal on a skill's page, with a key to the marks on the exercises. */
+/* What the bars on a skill's page show, with a key to the marks on the exercises. */
 .goal { margin-bottom: 1.5rem; text-align: center; }
 .goal p { margin: 0.25rem 0; }
 .goal .note { font-size: 0.9rem; }
-.goal-badge { display: inline-flex; align-items: center; gap: 0.35rem; }
-.goal-badge .level-badge { width: 0.9rem; height: 0.9rem; }
 .goal-key {
     display: flex;
     flex-wrap: wrap;
@@ -452,27 +444,9 @@ button:disabled:hover { border-color: var(--border); }
     font-size: 0.85rem;
     text-align: center;
 }
-/* An exercise's level, as a colored dot, then a bar of how close it is to the speed goal. */
+/* A bar of how close an exercise is to its accuracy goal. */
 .exercise-status { display: flex; align-items: center; gap: 0.35rem; margin-top: 0.4rem; }
 .tiles .exercise-status { padding-inline: 0.5rem; }
-.level-badge {
-    flex: none;
-    box-sizing: border-box;
-    width: 0.7rem;
-    height: 0.7rem;
-    border: 1.5px solid var(--border);
-    border-radius: 50%;
-}
-.level-badge.learning { border-color: var(--learning); }
-.level-badge.accurate { background: var(--accurate); border-color: var(--accurate); }
-.level-badge.bronze { background: var(--bronze); border-color: var(--bronze); }
-.level-badge.silver { background: var(--silver); border-color: var(--silver); }
-.level-badge.gold { background: var(--gold); border-color: var(--gold); }
-.level-badge.platinum {
-    background: var(--platinum);
-    border-color: var(--platinum);
-    box-shadow: 0 0 0.35rem var(--platinum);
-}
 .status-bar {
     flex: 1;
     height: 0.35rem;
@@ -483,8 +457,5 @@ button:disabled:hover { border-color: var(--border); }
 .status-bar .status-fill { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
 .status-mark { flex: none; font-size: 0.8rem; line-height: 1; }
 .status-mark.done { color: var(--done); }
-.status-mark.review { color: var(--learning); }
 .exercise.at-goal { border-color: var(--done); }
 .exercise.at-goal .status-fill { background: var(--done); }
-/* An exercise due for review keeps its level, faded until it is practiced again. */
-.exercise.review-due .level-badge { opacity: 0.45; }

@@ -66,7 +66,7 @@ Each question answered earns gold; a failed question earns none.
 The rules live in `code/math-trainer/src/gold.rs`, and the numbers below are meant to be tuned.
 
 ```
-gold = floor(accuracy × heat × challenge × value)
+gold = floor(accuracy × heat × value)
 value = 1000 × pace in minutes
 pace after an answer = (60 × pace before it + the answer's practice time) / 61
 starting pace = the practice time that 0.5 + 25 × digits pays for
@@ -78,14 +78,15 @@ starting pace = the practice time that 0.5 + 25 × digits pays for
   Each answer is valued by the pace before it, then moves the pace with a weight of 1 against the pace's 60, so the pace follows the student's recent answers without keeping them; only the pace is stored.
   A student new to an exercise starts at the pace that `0.5 + 25 × digits` gold pays for, 1.53 seconds for a one-digit answer, so their first answers are worth that and the value moves toward their own pace as they practice.
   The guest's answers keep the starting value.
-- Accuracy: 1 with no wrong keys, 0.8 with fewer wrong keys than the answer has digits (0.9 in an exercise that pays a bonus, since a challenge brings more wrong keys), and 0 otherwise.
+- Accuracy: 1 with no wrong keys, 0.8 with fewer wrong keys than the answer has digits (0.9 in an exercise with a bonus waiting, since the coach sends students to exercises they find hard), and 0 otherwise.
 - Heat: see below.
-- Challenge: how much of a challenge the exercise is for the student, to lead them on from exercises they have mastered to harder ones; see [Challenge](#challenge).
 
-For example, a student whose pace in an exercise is 1.4 seconds of practice an answer has answers worth `1000 × 1.4 / 60` = 23.3, so an answer typed cleanly in an exercise they are still learning earns `floor(1 × 1 × 1.5 × 23.3)` = 34 gold.
+For example, a student whose pace in an exercise is 1.4 seconds of practice an answer has answers worth `1000 × 1.4 / 60` = 23.3, so an answer typed cleanly earns `floor(1 × 1 × 23.3)` = 23 gold.
+
+Completing an exercise also pays for the bonuses waiting on it; see [Bonuses](#bonuses).
 
 Earning gold plays a short sound of coins.
-A student's gold balance is all the gold they have earned, plus any awarded to them by hand or for reaching levels, less what they have spent in the store, carried forward from day to day.
+A student's gold balance is all the gold they have earned, plus any awarded to them by hand, for reaching goals or for bonuses, less what they have spent in the store, carried forward from day to day.
 Gold is awarded by hand with the `award-gold` command, such as a bonus from a parent or teacher, and is kept with an optional note of why; awards add to the balance but are not counted as gold earned in the practice statistics.
 It is shown in the nav bar just left of their name; during an exercise it rises as gold is earned.
 Guest practice is not recorded, so the guest has no balance.
@@ -94,35 +95,36 @@ The value makes a student earn about 1000 gold per minute of practice whatever t
 A focused student working hard will earn more.
 A distracted student will earn less.
 
-### Challenge
+### Bonuses
 
-Each exercise pays by how much of a challenge it is for the student, from the best level they have ever reached in it against their speed goal:
+Bonuses lead students to the exercises they most need.
+Once a day, a coach gives each student bonuses on exercises; completing an exercise uses up one of them, which pays gold.
+The coach lives in `code/math-trainer/src/coach.rs`.
 
-| Best level reached | Challenge |
-|---|---|
-| Not started or learning | ×1.5 |
-| Accurate, or fluent slower than their goal | ×1.25 |
-| Fluent at their goal | ×0.75 |
-| Fluent faster than their goal | ×0.5 |
+- For now the coach gives two ×1.5 bonuses and two ×1.25 bonuses, the ×1.5 bonuses to the exercises furthest from their accuracy goal among those the student has practiced, then those they have not, and only then those already at their goal.
+  A coach that runs daily and decides what each student should focus on will replace this.
+- The coach gives a student their bonuses the first time their exercises are shown on a day, in the server's time zone, recorded in the `coach_days` table, and a simulated exercise does the same on its own day.
+- Bonuses are kept in the `bonuses` table, and last only the day they are given, to reward practicing every day: those not used by the end of the day are gone.
+- Answers pay their gold as they are answered, but a bonus pays only on completing the exercise, answering or failing its last question: a ×1.5 bonus pays `floor(gold earned in the exercise × 0.5)`.
+  Leaving an exercise unfinished pays nothing for its bonus, so restarting an exercise to keep a bonus earns nothing from it.
+- Only one bonus is active at a time: completing an exercise uses up the lowest bonus waiting on it, and any others wait for the next time it is completed that day.
+- A bonus waiting on an exercise also eases the penalty for wrong keys; see Accuracy above.
 
-- The best level ever reached counts, not the level now, so letting an exercise slip back, such as by answering slowly on purpose, does not bring its bonus back.
-  The levels a student reaches are kept in the `levels_reached` table, since levels are otherwise worked out from recent answers.
-- Raising the speed goal makes exercises at the old goal a challenge again.
-- An exercise that pays a bonus also eases the penalty for wrong keys; see Accuracy above.
-- A level is recorded once an answer in the exercise brings it there, which may be a level first reached by practicing its facts in another exercise.
+Bonuses are shown wherever an exercise can be chosen and while it is practiced:
 
-Reaching a level in an exercise for the first time also awards gold once: 1000 for becoming accurate, and 2000 for becoming fluent, which is first at Bronze.
-Faster speeds award nothing more, since the challenge already pays less for them.
-These awards add to the balance but, like awards given by hand, are not counted as gold earned in the practice statistics.
+- On a skill's page, each exercise with a bonus waiting, and the one to practice next, has a bright gold pill with a coin and the active bonus's factor, such as ×1.25; hovering over it explains it.
+- During an exercise, the nav bar shows the pill beside the gold earned, until completing the exercise uses the bonus up.
+- On completing the exercise, the last award in the nav bar shows the bonus and its gold, the coins sound, and the gold is added to the balance; the summary shows it too.
+- The guest's practice is not recorded, so the guest has no bonuses.
 
-What an exercise pays is shown wherever it can be chosen and while it is practiced:
+### Goal Award
 
-- On a skill's page, each exercise, and the one to practice next, has a pill with a coin and its multiplier: bright gold for a bonus, and quiet grey for less than usual, beside the level badge that says why.
-  Hovering over a pill explains it.
-- During an exercise, the nav bar shows the pill beside the gold earned, and it changes if a new level changes what the exercise pays.
-- When an answer reaches a new level, the last award in the nav bar names the level and its gold, the coins sound, and the gold is added to the balance.
-- The summary of a completed exercise lists the levels reached in it, with the gold each awarded.
-- The guest's practice is not recorded, so the guest sees no pills.
+The first time an answer brings an exercise to its accuracy goal (see [Exercises](#exercises)), it awards 1000 gold, once.
+The exercises whose goal a student has reached are kept in the `goals_reached` table, since progress is otherwise worked out from recent answers, so an exercise that slips back and reaches its goal again awards nothing more.
+The goal may be reached by practicing its facts in another exercise; it is recorded once an answer in the exercise itself shows it.
+The last award in the nav bar says the goal is reached, with its gold, and the summary of the completed exercise shows it too.
+
+Goal awards and bonuses add to the balance but, like awards given by hand, are not counted as gold earned in the practice statistics.
 
 ### Store
 
@@ -155,7 +157,7 @@ The guest's practice is not recorded, so the guest's heat is always 1.
 ## Progress and Mastery
 
 Students need to see which exercises they have mastered, which need more work, and what to practice next.
-Mastery is judged against fixed goals, not against the student's own average, so an exercise can be achieved.
+Progress is measured against a fixed accuracy goal, not against the student's own average, so an exercise can be achieved.
 The rules live in `code/math-trainer/src/mastery.rs`; the numbers below are its starting values and are meant to be tuned.
 
 ### Facts
@@ -176,7 +178,6 @@ Each answer records the facts it tested, with whether each had a mistake, in the
   In the 12 × 12 table every digit is the one fact, so a wrong key on any digit counts against it, and several wrong keys on one answer count as one mistake.
 - A failed question tests only the facts up to the digit it was failed on.
 
-A fact has no level; levels belong to exercises.
 A fact has two statistics, worked out from its last 5 answers, in any exercise:
 
 - Accuracy: the share of them without a mistake, which can be worked out from any number of answers: while it has fewer than 5, one more answer is counted, as a mistake, so too little history counts against it.
@@ -184,42 +185,18 @@ A fact has two statistics, worked out from its last 5 answers, in any exercise:
 - Time per digit: the median of its answers' times per digit, mistakes included, so one slow answer does not set it.
   The time per digit of each fact's answers is that of the whole answer.
 
-### Speeds
-
-| Speed | Time per digit |
-|:------|:---------------|
-| Bronze | 2.0 s |
-| Silver | 1.5 s |
-| Gold | 1.0 s |
-| Platinum | 0.75 s |
-
 ### Exercises
 
-An exercise has one of these levels:
+A student's goal in an exercise is an accuracy of 80% or better on every fact it covers, such as four right answers, or one mistake in five.
+Progress toward the goal, from 0 to 1, sums each fact's accuracy, up to the goal, over the exercise's facts:
 
-- Not started: none of its facts, or none of its own answers, have been answered.
-- Learning: answered, but not yet accurate.
-- Accurate: answered accurately, but slower than every speed.
-- Fluent at a speed: answered accurately within that speed's limit.
+```
+progress = Σ min(accuracy, 0.8) / (0.8 × facts)
+```
 
-An exercise whose questions each test one fact, such as Times 7, is accurate once 90% of its facts have an accuracy of at least 80%, such as four right answers, or one mistake in five.
-It is fluent at a speed once 90% of its facts have that accuracy and a time per digit within the speed's limit.
+So a fact past the goal does not make up for one short of it, and the exercise is at its goal only once every fact is.
 Facts are shared, so practicing Times 7 also counts toward the 7 × 8 fact in Times 8 and Random multiplication.
-
-An exercise whose questions test several facts, such as two-digit addition, asks too many different questions for any of them to be answered several times.
-It is judged instead from its own last 50 answers, as a whole: it is accurate once 80% of those answers had no mistake, and fluent at a speed once 80% had no mistake and a time per digit within the speed's limit, counting one more answer that has neither while it has fewer than 50.
-Its facts are still tracked, and count toward the exercises that ask them one at a time.
-
-An exercise that is accurate or better but has not been practiced for 21 days is due for review.
-It keeps its level, shown faded, so review is a reminder rather than a loss.
-
-### Speed Goal
-
-Each student has a speed goal that gets faster as they get older and more advanced.
-
-- The starting goal comes from the student's age, worked out from their birth year and month: Bronze under 8, Silver from 8, Gold from 10, and Bronze when the age is not known.
-- Once the student has practiced at least 3 exercises and 75% of the exercises they have practiced reach the goal, the goal moves up to the next speed. Platinum is reached only this way.
-- Only exercises the student has practiced count, since practicing one exercise answers some facts of others.
+An exercise worked in columns, such as two-digit addition, covers the facts of all its columns, carries and borrows included.
 
 ### Skills and Exercises Pages
 
@@ -231,33 +208,35 @@ So that no page lists every exercise at once, which is too much to take in and t
 For a registered student:
 
 - the skills page shows on each skill how many of its exercises are at the goal;
-- a skill's page suggests the exercise to practice next, and shows the speed goal with a key to the marks on the exercises, and how many of its exercises are at the goal;
-- on each exercise, a colored dot for the level reached, a bar of how close the exercise is to the goal, a check mark once it is there, and a review mark when it is due.
+- a skill's page suggests the exercise to practice next, says what fills the bars, with a key to the marks on the exercises, and shows how many of its exercises are at the goal;
+- on each exercise, a bar of how close the exercise is to the goal, a check mark once it is there, and a pill for any bonuses waiting on it.
 
 Guest practice is not recorded, so the guest sees the skills and exercises without progress.
 
-When an exercise is complete, its page leads back to its skill's page.
+When an exercise is complete, its page offers to practice it again, then, once it is at its goal, to go on to the next exercise not yet at its goal, then to go back to its skill's page.
+The next exercise is the next of the same skill not at its goal, coming back round to the start of the skill, or else the next of the skills after it.
+For a registered student, the buttons to exercises show the progress the exercise just made, as on the skill's page.
 
 ### Practice Next
 
 Each skill's page suggests one of the skill's exercises to practice next, choosing the first of these that applies:
 
 - Weak facts: the exercise that best practices the facts the student has been slowest at or missed most in the last 14 days, compared with their own average. Each weak fact counts toward the most specific of the skill's exercises that test it, those testing the fewest facts, so a weak 7 × 8 leads to Times 7 or Times 8 rather than Random multiplication, and the Mixed skill still leads to its own exercise.
-- Review: the first exercise listed that is due for review.
-- Next on the list: the first exercise listed that is not yet at the speed goal.
+- Next on the list: the first exercise listed that is not yet at its goal.
 
-Once every exercise of the skill is at the goal and none is due for review, nothing is suggested.
+Once every exercise of the skill is at its goal, nothing is suggested.
 Guest practice is not recorded, so the guest gets no suggestion.
 
 ### After an Exercise
 
-When a recorded exercise is complete, its summary lists the facts to work on: those tested with a mistake, or slower on average than the student's speed goal.
+When a recorded exercise is complete, its summary lists the facts to work on: those tested with a mistake, most mistakes first.
 They are grouped under the most specific exercises that practice them, at most 3, each exercise chosen to practice the most facts not yet grouped.
-After a mixed exercise, this sends a student who stumbles on 7 × 8 and 6 × 7 to Times 7; after a focused exercise, it sends them back to the same exercise.
+After a mixed exercise, this sends a student who stumbles on 7 × 8 and 6 × 7 to Times 7.
+Facts the exercise itself practices best, as after a focused exercise, are listed without a button of their own, pointing to Practice again, so no two buttons lead to the same place.
 
 ### Planned
 
 - A suggested path through the exercises, such as times 2, 5 and 10 before times 6 to 9, and divide by n after times n, used for recommendations without locking exercises.
 - A suggested path for Practice Next to follow, in place of the order exercises are listed in.
 - A fact map on the welcome page, a times table and addition grid colored by each fact's accuracy and time per digit.
-- More progress after an exercise: a level reached, or how many facts are left to the next level.
+- More progress after an exercise, such as how many facts are left to the goal.

@@ -6,9 +6,9 @@ use anyhow::{Context, bail};
 use sqlx::SqlitePool;
 
 use crate::{
-    ALL_EXERCISES, EXERCISE_QUESTIONS, Exercise, Op, Question, SHOW_ANSWER_FOR, challenge, db,
-    facts, find_exercise, gold, mastery, practice_for, reach_levels, student_progress,
-    typing_order,
+    ALL_EXERCISES, EXERCISE_QUESTIONS, Exercise, Op, Question, SHOW_ANSWER_FOR, coach, db, facts,
+    find_exercise, gold, mastery, practice_for, reach_goal, student_progress, typing_order,
+    use_bonus,
 };
 
 /// The chance that the simulated student pauses on a question, to try out the limit on
@@ -101,7 +101,7 @@ pub struct Simulated {
     /// Questions with a wrong key.
     pub mistakes: u32,
     pub gold: u32,
-    /// Gold awarded for levels the exercise reached.
+    /// Gold awarded for reaching the exercise's goal and for the bonus it used up.
     pub awarded: u32,
 }
 
@@ -166,6 +166,10 @@ pub async fn simulate_exercise(
         db::now_ms(),
     );
     let plan = plan_exercise(exercise, practice, &mut weights);
+    // Whether the simulated exercise runs to its end, which uses up one of its bonuses.
+    let completes = practice
+        .questions
+        .is_none_or(|questions| questions >= EXERCISE_QUESTIONS);
     // Place the exercise so its last answer is `days_ago` days and `minutes_ago` minutes
     // before now.
     let last_at = plan.iter().fold(0.0, |last, planned| match planned {
@@ -177,6 +181,15 @@ pub async fn simulate_exercise(
         - i64::from(practice.minutes_ago) * MINUTE_MS
         - last_at.round() as i64;
     let time = |at: f64| start + at.round() as i64;
+    // The coach gives the student their bonuses for the day, if it has not yet, as on the
+    // site.
+    coach(
+        db,
+        student_id,
+        &student_progress(db, student_id).await?,
+        start,
+    )
+    .await?;
 
     // Practice earlier the same day sets the student's heat, which multiplies their gold.
     let mut practice_ms_today = db::practice_ms_on_day(db, student_id, start).await? as f64;
@@ -224,8 +237,11 @@ pub async fn simulate_exercise(
                     .unwrap_or_else(|| gold::starting_pace(digits));
                 let value = gold::answer_value(pace_ms);
                 let heat = gold::heat(practice_ms_today);
-                let challenge = challenge(&student_progress(db, student_id).await?, exercise);
-                let gold = gold::gold_for(value, digits, errors, heat, challenge);
+                let bonus = db::waiting_bonuses(db, student_id, time(at))
+                    .await?
+                    .iter()
+                    .any(|bonus| bonus.exercise_slug == exercise.slug);
+                let gold = gold::gold_for(value, digits, errors, heat, bonus);
                 practice_ms_today += practice_ms;
                 let answered = db::Answered {
                     question: asked(number, question),
@@ -238,13 +254,19 @@ pub async fn simulate_exercise(
                     pace_ms: Some(gold::next_pace(pace_ms, practice_ms)),
                 };
                 db::record_answer(db, &answered, time(at)).await?;
-                if let Some(level_up) = reach_levels(db, student_id, exercise, time(at)).await? {
-                    simulated.awarded += level_up.gold;
+                if let Some(gold) = reach_goal(db, student_id, exercise, time(at)).await? {
+                    simulated.awarded += gold;
                 }
                 simulated.questions += 1;
                 simulated.mistakes += u32::from(mistake);
                 simulated.gold += gold;
             }
+        }
+    }
+    if completes {
+        let end = time(last_at);
+        if let Some((_, gold)) = use_bonus(db, student_id, exercise, session_id, end).await? {
+            simulated.awarded += gold;
         }
     }
     Ok(simulated)

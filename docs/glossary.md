@@ -11,12 +11,11 @@ Any project specific terms should be clarified here.
 | Lesson | | Teaches something new, such as a method or a concept; separate from exercises and tests. Not built yet |
 | Test | | Measures a student's proficiency in an area rather than building a skill up, though taking tests is still good practice; separate from exercises and lessons. Not built yet |
 | Fact | | A single step of arithmetic a student recalls, such as 3 + 2 or 7 × 8, tracked whichever exercise asks it; for addition and multiplication, 8 × 7 is the same fact. Each column of an addition or subtraction tests a fact of its own, with carrying or borrowing as separate facts; see [Facts](design.md#facts) |
-| Level | | How well an exercise is known: not started, learning, accurate, or fluent at a speed; see [Progress and Mastery](design.md#progress-and-mastery) |
-| Speed | Bronze, Silver, Gold, Platinum | A limit on the time per digit of an answer, which an exercise's facts or answers are answered within for it to be fluent at that speed |
-| Speed goal | Goal | The speed a student is working toward, set by their age and raised as they advance |
-| Review due | Time to review | An exercise that is accurate or better but has not been practiced for weeks |
-| Gold | Balance | What an answered question earns, about 1000 a minute of practice at the student's own recent pace, more for an exercise that is a challenge for them, and less for wrong keys; a student's balance is what they have earned, plus any gold awarded to them by hand or for reaching levels, less what they have spent in the store, and carries forward from day to day. Not to be confused with the Gold speed; see [Gold](design.md#gold) |
-| Challenge | Gold rate | How much an exercise pays a student, as a multiplier of gold, from the best level they have reached in it against their speed goal: more for exercises they are still learning, less for those they have mastered; see [Challenge](design.md#challenge) |
+| Goal | | An accuracy of 80% or better on every fact an exercise covers; see [Exercises](design.md#exercises) |
+| Progress | Bar | How close an exercise is to its goal, from 0 to 1: each fact's accuracy, up to 80%, summed over the exercise's facts and divided by 80% of their number |
+| Gold | Balance | What an answered question earns, about 1000 a minute of practice at the student's own recent pace, less for wrong keys; a student's balance is what they have earned, plus any gold awarded to them by hand, for reaching goals or for bonuses, less what they have spent in the store, and carries forward from day to day. See [Gold](design.md#gold) |
+| Bonus | Gold pill | A multiplier the coach gives a student on an exercise for the day, which completing the exercise uses up to pay gold, the lowest first; see [Bonuses](design.md#bonuses) |
+| Coach | | What gives each student bonuses once a day on the exercises they most need; see [Bonuses](design.md#bonuses) |
 | Heat | Flame | A multiplier on the gold a student earns, starting at 1 each day and raised by events such as 12 minutes of practice; shown as a flame once above 1. See [Heat](design.md#heat) |
 | Store | | Where students spend gold on rewards, such as screen time; see [Store](design.md#store) |
 | Purchase | Ledger | An item a student bought in the store; their purchase ledger records each one with its date, name and cost |
