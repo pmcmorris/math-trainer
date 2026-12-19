@@ -457,5 +457,6 @@ button:disabled:hover { border-color: var(--border); }
 .status-bar .status-fill { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
 .status-mark { flex: none; font-size: 0.8rem; line-height: 1; }
 .status-mark.done { color: var(--done); }
-.exercise.at-goal { border-color: var(--done); }
-.exercise.at-goal .status-fill { background: var(--done); }
+/* An exercise at its goal, or a skill whose exercises all are. */
+:is(.exercise, .skill).at-goal { border-color: var(--done); }
+:is(.exercise, .skill).at-goal .status-fill { background: var(--done); }

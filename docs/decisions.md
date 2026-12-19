@@ -79,3 +79,4 @@ Gold is multiplied by bonuses that a coach gives each student once a day on the 
 - Only one bonus is active at a time: completing an exercise uses up the lowest waiting on it.
 - Reaching an exercise's accuracy goal awards gold once; the goals reached are stored so that letting an exercise slip back never awards it again.
 - Exercises that mix a skill's facts at random are marked as such and award twice the gold for their goal, since it takes the whole skill.
+- Having every exercise of a skill at its goal at once completes the skill, which awards gold once; completed skills are stored like goals reached.

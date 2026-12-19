@@ -101,7 +101,8 @@ pub struct Simulated {
     /// Questions with a wrong key.
     pub mistakes: u32,
     pub gold: u32,
-    /// Gold awarded for reaching the exercise's goal and for the bonus it used up.
+    /// Gold awarded for reaching the exercise's goal, completing its skill, and the bonus
+    /// it used up.
     pub awarded: u32,
 }
 
@@ -249,9 +250,7 @@ pub async fn simulate_exercise(
                     pace: Some(gold::next_pace(pace, practice_ms)),
                 };
                 db::record_answer(db, &answered, time(at)).await?;
-                if let Some(gold) = reach_goal(db, student_id, exercise, time(at)).await? {
-                    simulated.awarded += gold;
-                }
+                simulated.awarded += reach_goal(db, student_id, exercise, time(at)).await?.gold();
                 simulated.questions += 1;
                 simulated.mistakes += u32::from(mistake);
                 simulated.gold += gold;

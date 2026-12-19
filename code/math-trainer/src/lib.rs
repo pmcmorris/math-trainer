@@ -1116,23 +1116,54 @@ async fn coach(db: &SqlitePool, student_id: &str, at: i64) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Records, at time `at`, that a student has reached an exercise's accuracy goal if they
-/// have and had not before, awarding [`gold::goal_award`] for it. Returns the gold awarded
-/// if the goal is newly reached.
+/// The gold awarded for goals newly reached by an answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Reached {
+    /// For the accuracy goal of the answer's exercise.
+    goal: Option<u32>,
+    /// For completing the exercise's skill, with every exercise of it at its goal.
+    skill: Option<u32>,
+}
+
+impl Reached {
+    fn gold(&self) -> u32 {
+        self.goal.unwrap_or(0) + self.skill.unwrap_or(0)
+    }
+}
+
+/// Records, at time `at`, that a student has reached an exercise's accuracy goal, and
+/// completed its skill, if they have and had not before, awarding [`gold::goal_award`] and
+/// [`gold::SKILL_AWARD`] for them. A skill is checked whether or not the exercise's goal is
+/// new, since facts are shared and practicing one exercise can bring others to their goal.
 async fn reach_goal(
     db: &SqlitePool,
     student_id: &str,
     exercise: &Exercise,
     at: i64,
-) -> sqlx::Result<Option<u32>> {
+) -> sqlx::Result<Reached> {
     let progress = student_progress(db, student_id).await?;
     if !progress.of(exercise).at_goal() {
-        return Ok(None);
+        return Ok(Reached::default());
     }
     let award = gold::goal_award(exercise.random);
-    Ok(db::reach_goal(db, student_id, exercise.slug, award, at)
+    let goal = db::reach_goal(db, student_id, exercise.slug, award, at)
         .await?
-        .then_some(award))
+        .then_some(award);
+    let skill = exercise.skill;
+    let mut skill_award = None;
+    if skill
+        .exercises()
+        .all(|exercise| progress.of(exercise).at_goal())
+    {
+        let award = gold::SKILL_AWARD;
+        skill_award = db::complete_skill(db, student_id, skill.slug(), award, at)
+            .await?
+            .then_some(award);
+    }
+    Ok(Reached {
+        goal,
+        skill: skill_award,
+    })
 }
 
 /// Uses up, at time `at`, the lowest bonus waiting for a student on the exercise of a
@@ -2506,16 +2537,24 @@ fn number_pad(slug: &str, decimals: bool) -> Markup {
 /// the exercise is complete.
 const EXERCISE_SUMMARY_ID: &str = "exercise-summary";
 
-/// A summary of a completed exercise's answers: the gold awarded if its accuracy `goal` was
-/// first reached in it, the `bonus` it used up, as its factor and the gold it paid, a
-/// chart of the digits per second of each question, totals in tiles, then the facts to
-/// work on.
+/// The gold awarded during a practice session, beyond what its answers earned.
+#[derive(Debug, Default)]
+struct SessionAwards {
+    /// For first reaching the accuracy goal of its exercise.
+    goal: Option<i64>,
+    /// For first completing the skill of its exercise.
+    skill: Option<i64>,
+    /// For the bonus it used up, as its factor and the gold it paid.
+    bonus: Option<(f64, i64)>,
+}
+
+/// A summary of a completed exercise's answers: the gold `awards` given in it, a chart of
+/// the digits per second of each question, totals in tiles, then the facts to work on.
 fn exercise_summary(
     exercise: &Exercise,
     answers: &[db::SessionAnswer],
     facts: &[db::SessionFact],
-    goal: Option<i64>,
-    bonus: Option<(f64, i64)>,
+    awards: &SessionAwards,
 ) -> Markup {
     // Failed questions earn no practice time and type no digits, so they count as no
     // speed at all, and are left out of the time an answer takes on average.
@@ -2558,14 +2597,21 @@ fn exercise_summary(
     let speed = total_digits as f64 * 1000.0 / total_practice_ms.max(1.0);
     html! {
         div #(EXERCISE_SUMMARY_ID) {
-            @if let Some(gold) = goal {
+            @if let Some(gold) = awards.goal {
                 p."award" {
                     span aria-hidden="true" { "🎉 " }
                     strong { "Goal reached!" }
                     " " span."award-gold" { "+" (gold) " gold" }
                 }
             }
-            @if let Some((factor, gold)) = bonus {
+            @if let Some(gold) = awards.skill {
+                p."award" {
+                    span aria-hidden="true" { "🏆 " }
+                    strong { (exercise.skill.name()) " complete!" }
+                    " " span."award-gold" { "+" (gold) " gold" }
+                }
+            }
+            @if let Some((factor, gold)) = awards.bonus {
                 p."award" {
                     strong { "Bonus " (gold::bonus_label(factor)) }
                     " " span."award-gold" { "+" (gold) " gold" }
@@ -2896,9 +2942,9 @@ async fn exercise_key(
         }
     }
     // A completed answer may bring the exercise to its goal for the first time.
-    let goal_award = match session {
+    let reached = match session {
         Some(_) if complete => reach_goal(&db, &student.id, exercise, db::now_ms()).await?,
-        _ => None,
+        _ => Reached::default(),
     };
     // The exercise's last question, answered or failed, completes it, which uses up the
     // lowest bonus waiting on it. A recorded exercise is then summarized from its answers.
@@ -2913,11 +2959,14 @@ async fn exercise_key(
         Some(session_id) if finished => {
             let answers = db::session_answers(&db, session_id).await?;
             let facts = db::session_facts(&db, session_id).await?;
-            let goal = db::session_goal(&db, session_id).await?;
-            let bonus = db::session_bonus(&db, session_id).await?;
+            let awards = SessionAwards {
+                goal: db::session_goal(&db, session_id).await?,
+                skill: db::session_skill(&db, session_id, exercise.skill.slug()).await?,
+                bonus: db::session_bonus(&db, session_id).await?,
+            };
             let standing = student_standing(&db, &student.id).await?;
             Some((
-                exercise_summary(exercise, &answers, &facts, goal, bonus).into_string(),
+                exercise_summary(exercise, &answers, &facts, &awards).into_string(),
                 complete_choices(exercise, Some(&standing)).into_string(),
             ))
         }
@@ -2982,9 +3031,14 @@ async fn exercise_key(
                 "gold": state.gold.saturating_add(gold),
                 "answered": state.question,
             });
-            if let Some(gold) = goal_award {
+            if let Some(gold) = reached.goal {
                 last_award.push_str(&format!(" · Goal reached! +{gold} gold"));
-                awarded = awarded.saturating_add(gold);
+            }
+            if let Some(gold) = reached.skill {
+                last_award.push_str(&format!(" · Skill complete! +{gold} gold"));
+            }
+            if reached.gold() > 0 {
+                awarded = awarded.saturating_add(reached.gold());
                 signals["awarded"] = json!(awarded);
             }
             signals["lastAward"] = json!(last_award);
@@ -4162,6 +4216,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn completing_every_exercise_of_a_skill_awards_gold_once() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let completed = || async {
+            let rows: Vec<(String, i64)> =
+                sqlx::query_as("SELECT skill_slug, gold FROM skills_completed")
+                    .fetch_all(&db)
+                    .await
+                    .unwrap();
+            rows
+        };
+        let at_goal = |slug: &'static str| {
+            let db = db.clone();
+            async move {
+                student_progress(&db, "erin")
+                    .await
+                    .unwrap()
+                    .of(find_exercise(slug).unwrap())
+                    .at_goal()
+            }
+        };
+        let clean = |questions, minutes_ago| Practice {
+            questions: Some(questions),
+            days_ago: 0,
+            minutes_ago,
+            mistake_rate: 0.0,
+            seconds_per_digit: 0.6,
+            slow_facts: Vec::new(),
+            missed_facts: Vec::new(),
+        };
+        // Addition has two exercises; reaching the goal of one is not enough.
+        simulate_exercise(&db, "erin", Some("add-single-no-carry"), &clean(200, 300))
+            .await
+            .unwrap();
+        assert!(at_goal("add-single-no-carry").await);
+        assert!(!at_goal("add-double-single-carry").await);
+        assert!(completed().await.is_empty());
+        // Once the other reaches its goal too, the skill is complete.
+        for minutes_ago in (100..200).rev().step_by(10) {
+            if at_goal("add-double-single-carry").await {
+                break;
+            }
+            simulate_exercise(
+                &db,
+                "erin",
+                Some("add-double-single-carry"),
+                &clean(40, minutes_ago),
+            )
+            .await
+            .unwrap();
+        }
+        assert!(at_goal("add-double-single-carry").await);
+        assert_eq!(completed().await, [("addition".to_string(), 500)]);
+        // It is awarded only once.
+        simulate_exercise(&db, "erin", Some("add-single-no-carry"), &clean(20, 0))
+            .await
+            .unwrap();
+        assert_eq!(completed().await.len(), 1);
+    }
+
+    #[tokio::test]
     async fn reaching_the_goal_awards_gold_once() {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
@@ -4399,8 +4514,17 @@ mod tests {
     #[test]
     fn exercise_summaries_show_the_goal_and_bonus() {
         let exercise = find_exercise("mul-times-7").unwrap();
-        let summary =
-            exercise_summary(exercise, &[], &[], Some(1000), Some((1.25, 150))).into_string();
+        let summary = exercise_summary(
+            exercise,
+            &[],
+            &[],
+            &SessionAwards {
+                goal: Some(1000),
+                skill: None,
+                bonus: Some((1.25, 150)),
+            },
+        )
+        .into_string();
         assert!(
             summary.contains(
                 r#"<strong>Goal reached!</strong> <span class="award-gold">+1000 gold</span>"#
@@ -4413,7 +4537,7 @@ mod tests {
             ),
             "{summary}"
         );
-        let summary = exercise_summary(exercise, &[], &[], None, None).into_string();
+        let summary = exercise_summary(exercise, &[], &[], &SessionAwards::default()).into_string();
         assert!(!summary.contains(r#"class="award""#), "{summary}");
     }
 

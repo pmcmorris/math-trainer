@@ -143,7 +143,12 @@ The exercises whose goal a student has reached are kept in the `goals_reached` t
 The goal may be reached by practicing its facts in another exercise; it is recorded once an answer in the exercise itself shows it.
 The last award in the nav bar says the goal is reached, with its gold, and the summary of the completed exercise shows it too.
 
-Goal awards and bonuses add to the balance but, like awards given by hand, are not counted as gold earned in the practice statistics.
+Completing a skill, with every one of its exercises at its goal at once, awards 500 gold more, once.
+It is checked with every answer that leaves its exercise at its goal, whether or not that goal is new, since practicing one exercise can bring others of the skill to their goal.
+Completed skills are kept in the `skills_completed` table, so a skill that slips back, such as when the coach clears progress, and is completed again awards nothing more.
+The last award in the nav bar says the skill is complete, and the summary of the completed exercise shows it, such as "Addition complete! +500 gold".
+
+Goal awards, skill awards and bonuses add to the balance but, like awards given by hand, are not counted as gold earned in the practice statistics.
 
 ### Store
 

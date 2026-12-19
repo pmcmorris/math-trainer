@@ -621,6 +621,9 @@ macro_rules! gold_balance_sql {
             $student,
             ") + (SELECT COALESCE(SUM(r.gold), 0) FROM goals_reached r WHERE r.student_id = ",
             $student,
+            ") + (SELECT COALESCE(SUM(c.gold), 0) FROM skills_completed c \
+               WHERE c.student_id = ",
+            $student,
             ") + (SELECT COALESCE(SUM(b.gold), 0) FROM bonuses b WHERE b.student_id = ",
             $student,
             ") - (SELECT COALESCE(SUM(p.price), 0) FROM purchases p WHERE p.student_id = ",
@@ -631,8 +634,8 @@ macro_rules! gold_balance_sql {
 }
 
 /// The gold a student has to spend: all the gold their answers have earned, over all
-/// time, and all that has been awarded to them, by hand, for reaching goals or for bonuses, less what
-/// they have spent in the store.
+/// time, and all that has been awarded to them, by hand, for reaching goals, for completing
+/// skills or for bonuses, less what they have spent in the store.
 pub async fn gold_balance(db: &SqlitePool, student_id: &str) -> sqlx::Result<i64> {
     sqlx::query_scalar(concat!("SELECT ", gold_balance_sql!("?1")))
         .bind(student_id)
@@ -978,6 +981,49 @@ pub async fn reach_goal(
     .execute(db)
     .await?;
     Ok(inserted.rows_affected() == 1)
+}
+
+/// Records that a student completed the skill with the slug `skill_slug` at time `at`,
+/// awarding `gold` for it. Returns whether it is new: a skill already completed is not
+/// recorded, or awarded, again.
+pub async fn complete_skill(
+    db: &SqlitePool,
+    student_id: &str,
+    skill_slug: &str,
+    gold: u32,
+    at: i64,
+) -> sqlx::Result<bool> {
+    let inserted = sqlx::query(
+        "INSERT INTO skills_completed (student_id, skill_slug, gold, completed_at) \
+         VALUES (?, ?, ?, ?) \
+         ON CONFLICT (student_id, skill_slug) DO NOTHING",
+    )
+    .bind(student_id)
+    .bind(skill_slug)
+    .bind(gold)
+    .bind(at)
+    .execute(db)
+    .await?;
+    Ok(inserted.rows_affected() == 1)
+}
+
+/// The gold awarded for completing a skill during a practice session, if one was completed
+/// then: the skill of the session's exercise, given by its slug as `skill_slug`.
+pub async fn session_skill(
+    db: &SqlitePool,
+    session_id: i64,
+    skill_slug: &str,
+) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar(
+        "SELECT c.gold FROM skills_completed c \
+         JOIN practice_sessions s ON s.student_id = c.student_id \
+         WHERE s.id = ? AND c.skill_slug = ? \
+           AND c.completed_at BETWEEN s.started_at AND s.ended_at",
+    )
+    .bind(session_id)
+    .bind(skill_slug)
+    .fetch_optional(db)
+    .await
 }
 
 /// The gold awarded for reaching the goal of a practice session's exercise during the
@@ -1687,6 +1733,42 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(gold_balance(&db, "erin").await.unwrap(), 1000);
+    }
+
+    #[tokio::test]
+    async fn skills_award_gold_once() {
+        let db = open_in_memory().await.unwrap();
+        add_student(&db, "erin", "Erin").await.unwrap();
+        let now = now_ms();
+        assert!(
+            complete_skill(&db, "erin", "addition", 500, now)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !complete_skill(&db, "erin", "addition", 500, now)
+                .await
+                .unwrap()
+        );
+        assert_eq!(gold_balance(&db, "erin").await.unwrap(), 500);
+        // A session shows the skill completed during it.
+        let session = start_session(&db, "erin", "add-single-no-carry", now - 1000, false)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE practice_sessions SET ended_at = ? WHERE id = ?")
+            .bind(now + 1000)
+            .bind(session)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            session_skill(&db, session, "addition").await.unwrap(),
+            Some(500)
+        );
+        assert_eq!(
+            session_skill(&db, session, "subtraction").await.unwrap(),
+            None
+        );
     }
 
     #[tokio::test]

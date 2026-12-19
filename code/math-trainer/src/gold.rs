@@ -8,7 +8,8 @@
 //!
 //! Gold is also paid for bonuses, which the coach hands out to exercises each day and of
 //! which completing an exercise uses up one (see [`bonus_gold`]), and once for reaching an
-//! exercise's accuracy goal (see [`goal_award`]).
+//! exercise's accuracy goal (see [`goal_award`]) and for completing a skill (see
+//! [`SKILL_AWARD`]).
 
 /// Gold a minute of practice earns before the factors other than value.
 const GOLD_PER_MINUTE: f64 = 1000.0;
@@ -29,6 +30,9 @@ const AT_GOAL_RATE: f64 = 0.5;
 
 /// Gold awarded once, the first time an exercise reaches its accuracy goal.
 const GOAL_AWARD: u32 = 1000;
+
+/// Gold awarded once, the first time every exercise of a skill is at its accuracy goal.
+pub const SKILL_AWARD: u32 = 500;
 
 /// Gold awarded instead of [`GOAL_AWARD`] for the goal of an exercise that mixes a skill's
 /// facts at random, which takes mastering the whole skill.

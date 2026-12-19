@@ -167,6 +167,17 @@ CREATE TABLE goals_reached (
     PRIMARY KEY (student_id, exercise_slug)
 ) STRICT;
 
+-- The skills a student has completed, by having every exercise of the skill at its goal at
+-- once, one row for each, kept even if an exercise later slips back. Completing a skill the
+-- first time awards gold, which adds to the student's gold balance.
+CREATE TABLE skills_completed (
+    student_id TEXT NOT NULL REFERENCES students (id) ON DELETE CASCADE,
+    skill_slug TEXT NOT NULL,
+    gold INTEGER NOT NULL CHECK (gold >= 0),
+    completed_at INTEGER NOT NULL,
+    PRIMARY KEY (student_id, skill_slug)
+) STRICT;
+
 -- A bonus the coach has given a student on an exercise, which lasts only the day it is
 -- given, in the server's time zone. Completing the exercise uses up the lowest bonus
 -- waiting on it, paying gold for it, which adds to the student's gold balance.
