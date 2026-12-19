@@ -1287,6 +1287,16 @@ fn practice_for(elapsed_ms: f64, digits: usize) -> f64 {
     elapsed_ms.min(MAX_PRACTICE_PER_DIGIT_MS * digits as f64) + SHOW_ANSWER_FOR.as_millis() as f64
 }
 
+/// How a question is written on the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum QuestionLayout {
+    /// Vertically, like a sum on paper, with the digits lined up in columns.
+    Column,
+    /// On one row, such as `7 × 8 = 56`.
+    Row,
+}
+
 /// The kind of arithmetic a question asks for.
 ///
 /// Signals carry a plain ASCII value (`+`, `-`); the page maps it to the symbol it shows.
@@ -1393,6 +1403,10 @@ struct Ranges {
     x: RangeInclusive<u8>,
     y: RangeInclusive<u8>,
     answer: RangeInclusive<u8>,
+    /// Whether a question may be written on one row, such as `7 × 8 = 56`, rather than
+    /// vertically; each such question is written one way or the other at random. Only for
+    /// answers typed left to right or of one digit, so the row is typed as it reads.
+    row: bool,
 }
 
 /// Addition or subtraction worked in columns, ones first, each column testing its own
@@ -1412,6 +1426,7 @@ const ADD_SINGLE_NO_CARRY: Kind = Kind::Facts(Ranges {
     x: 0..=9,
     y: 0..=9,
     answer: 0..=9,
+    row: true,
 });
 
 /// Single digits with a single-digit difference, so it is never negative.
@@ -1420,6 +1435,7 @@ const SUB_SINGLE_NO_NEG: Kind = Kind::Facts(Ranges {
     x: 0..=9,
     y: 0..=9,
     answer: 0..=9,
+    row: true,
 });
 
 /// A two-digit number plus a single digit, carrying allowed, with a two-digit sum.
@@ -1447,12 +1463,14 @@ const fn times_table(n: u8) -> [Kind; 2] {
             x: n..=n,
             y: 2..=9,
             answer: 0..=u8::MAX,
+            row: true,
         }),
         Kind::Facts(Ranges {
             op: Op::Multiply,
             x: 2..=9,
             y: n..=n,
             answer: 0..=u8::MAX,
+            row: true,
         }),
     ]
 }
@@ -1464,12 +1482,14 @@ const MUL_TABLES_RANDOM: [Kind; 2] = [
         x: 2..=12,
         y: 0..=9,
         answer: 0..=u8::MAX,
+        row: true,
     }),
     Kind::Facts(Ranges {
         op: Op::Multiply,
         x: 0..=9,
         y: 2..=12,
         answer: 0..=u8::MAX,
+        row: true,
     }),
 ];
 
@@ -1481,6 +1501,7 @@ const fn divide_by(n: u8) -> Kind {
         x: 2 * n..=9 * n,
         y: n..=n,
         answer: 2..=9,
+        row: true,
     })
 }
 
@@ -1493,6 +1514,7 @@ const DIV_TABLES_RANDOM: [Kind; 2] = [
         x: 0..=108,
         y: 2..=12,
         answer: 0..=9,
+        row: true,
     }),
     // Divided by the other number, such as 56 ÷ 8 = 7 or 7 ÷ 1 = 7.
     Kind::Facts(Ranges {
@@ -1500,6 +1522,7 @@ const DIV_TABLES_RANDOM: [Kind; 2] = [
         x: 0..=108,
         y: 1..=9,
         answer: 2..=12,
+        row: true,
     }),
 ];
 
@@ -1509,6 +1532,14 @@ impl Kind {
         match self {
             Kind::Facts(ranges) => ranges.answer(op, x, y),
             Kind::Columns(columns) => columns.answer(op, x, y),
+        }
+    }
+
+    /// Whether this kind asks `x op y` and may write it on one row.
+    fn may_use_row(&self, op: Op, x: u8, y: u8) -> bool {
+        match self {
+            Kind::Facts(ranges) => ranges.row && ranges.answer(op, x, y).is_some(),
+            Kind::Columns(_) => false,
         }
     }
 
@@ -2040,6 +2071,17 @@ impl Exercise {
     fn answer(&self, op: Op, x: u8, y: u8) -> Option<u8> {
         self.kinds.iter().find_map(|kind| kind.answer(op, x, y))
     }
+
+    /// How to write `x op y`: on one row at random half the time, if a kind of the
+    /// exercise that asks it allows that, and otherwise vertically.
+    fn layout(&self, op: Op, x: u8, y: u8) -> QuestionLayout {
+        let may_use_row = self.kinds.iter().any(|kind| kind.may_use_row(op, x, y));
+        if may_use_row && rand::random_bool(0.5) {
+            QuestionLayout::Row
+        } else {
+            QuestionLayout::Column
+        }
+    }
 }
 
 /// The digits of an answer in the order they are typed: ones first, the way addition and
@@ -2149,6 +2191,7 @@ async fn exercise(
     let digits = exercise
         .answer(op, x, y)
         .map_or(1, |answer| answer.to_string().len());
+    let layout = exercise.layout(op, x, y);
     let signals = json!({
         // The practice session that answers are recorded in. Null until the server
         // starts one, with the first answer or wrong key, so a visit without practice
@@ -2159,6 +2202,8 @@ async fn exercise(
         "y": y,
         // How many digits the answer has, which decides how many answer boxes are shown.
         "digits": digits,
+        // How the question is written: "column", vertically, or "row", on one row.
+        "layout": layout,
         // Number of the current question, counting from 1. It changes with every new
         // question, even when x and y repeat, which restarts the timer.
         "question": 1,
@@ -2265,8 +2310,12 @@ async fn exercise(
                     p."question-number" { "Question " span data-text="$question" { "1" } }
                     // Written vertically, like a sum on paper: x, then + and y, a bar, the
                     // answer, with the digits lined up in tens and ones columns. The tens
-                    // column is empty, and takes no space, for single-digit questions.
-                    div."question" {
+                    // column is empty, and takes no space, for single-digit questions. Some
+                    // questions are instead written on one row, with an equals sign in
+                    // place of the bar.
+                    div."question".row[layout == QuestionLayout::Row]
+                        "data-class:row"="$layout == 'row'"
+                    {
                         @for (place, column) in PLACES {
                             span.x.(column) data-text=(place_digit_expression("x", place)) {
                                 (place_digit(x, place))
@@ -2279,6 +2328,7 @@ async fn exercise(
                             }
                         }
                         span."bar" {}
+                        span."equals" { "=" }
                         // One box per answer digit. The box typed first starts out active.
                         @for (place, column) in PLACES {
                             @let place = place as usize;
@@ -2822,6 +2872,7 @@ async fn exercise_key(
             "x": x,
             "y": y,
             "digits": digits,
+            "layout": exercise.layout(op, x, y),
             "question": state.question.saturating_add(1),
             "mistake": false,
             "errors": 0,
@@ -4403,6 +4454,51 @@ mod tests {
     }
 
     #[test]
+    fn questions_on_one_row_are_typed_as_they_read() {
+        // A row is read left to right, so its answers must be typed that way, or have one
+        // digit, since the typing order does not change with the layout.
+        for exercise in ALL_EXERCISES {
+            for kind in exercise.kinds {
+                let op = kind.op();
+                for (x, y) in kind.questions() {
+                    if kind.may_use_row(op, x, y) {
+                        let answer = kind.answer(op, x, y).unwrap();
+                        assert!(
+                            op.left_to_right() || answer < 10,
+                            "{} {x} {op:?} {y}",
+                            exercise.slug
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn some_exercises_write_questions_on_one_row_at_random() {
+        let layouts = |slug: &str, op: Op, x: u8, y: u8| {
+            let exercise = find_exercise(slug).unwrap();
+            assert!(exercise.answer(op, x, y).is_some(), "{slug}");
+            let layouts: std::collections::HashSet<QuestionLayout> =
+                (0..100).map(|_| exercise.layout(op, x, y)).collect();
+            layouts
+        };
+        let both = std::collections::HashSet::from([QuestionLayout::Column, QuestionLayout::Row]);
+        let column = std::collections::HashSet::from([QuestionLayout::Column]);
+        assert_eq!(layouts("add-single-no-carry", Op::Add, 3, 4), both);
+        assert_eq!(layouts("sub-single-no-neg", Op::Subtract, 9, 4), both);
+        assert_eq!(layouts("mul-times-7", Op::Multiply, 7, 8), both);
+        assert_eq!(layouts("mul-random", Op::Multiply, 12, 0), both);
+        // The mixed exercise writes its single-digit questions on a row, but not those
+        // worked in columns.
+        assert_eq!(layouts("random", Op::Add, 3, 4), both);
+        assert_eq!(layouts("random", Op::Add, 37, 5), column);
+        assert_eq!(layouts("add-double-single-carry", Op::Add, 37, 5), column);
+        assert_eq!(layouts("div-by-7", Op::Divide, 56, 7), both);
+        assert_eq!(layouts("div-random", Op::Divide, 108, 9), both);
+    }
+
+    #[test]
     fn times_tables_go_either_way_round() {
         let [on_top, below] = times_table(7);
         assert_eq!(on_top.answer(Op::Multiply, 7, 8), Some(56));
@@ -4665,6 +4761,22 @@ mod tests {
         .await
         .unwrap_or_else(|err| panic!("{:#}", err.0));
         read_body(response).await
+    }
+
+    #[tokio::test]
+    async fn the_exercise_page_follows_the_question_layout() {
+        let db = db::open_in_memory().await.unwrap();
+        let page = exercise_page(&db, db::GUEST_ID).await;
+        assert!(
+            page.contains("&quot;layout&quot;:&quot;column&quot;")
+                || page.contains("&quot;layout&quot;:&quot;row&quot;"),
+            "{page}"
+        );
+        assert!(
+            page.contains(r#"data-class:row="$layout == 'row'""#),
+            "{page}"
+        );
+        assert!(page.contains(r#"<span class="equals">=</span>"#), "{page}");
     }
 
     #[tokio::test]

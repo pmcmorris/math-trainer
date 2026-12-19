@@ -28,6 +28,11 @@ On narrow screens, such as phones, the bar is compact:
 An exercise asks 20 questions, and is complete once the last is answered or failed; a bar under the question shows how many are done.
 Practice time is still recorded for statistics, but does not decide when an exercise ends.
 
+A question is written vertically, like a sum on paper, with the digits lined up in columns under a bar.
+Questions that test a single fact, in single-digit addition and subtraction, the times tables and division, are instead written on one row half the time, at random, such as `7 × 8 = 56`, so students learn to read both.
+Questions worked in columns are always written vertically.
+A question on one row is typed as it reads, left to right, so only questions whose answers are typed that way already, or have one digit, may be written on one row.
+
 Answer digits are typed one at a time, in the op's typing order; a wrong key is shown briefly in red and lowers the gold the question earns.
 So that pressing every key until one is right earns nothing, a question allows `floor(digits × 1.5) + 1` wrong keys: 2 for a one-digit answer, 4 for two digits, 5 for three.
 The next wrong key fails the question: the card turns red, the correct answer fills the boxes in green, no keys are taken, and after 2 seconds the next question is asked.

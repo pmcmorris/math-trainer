@@ -44,6 +44,23 @@
     border-top: 3px solid currentColor;
     margin: 0.1em 0 0.2em;
 }
+/* A question written on one row, such as 7 × 8 = 56: the hundreds, tens and ones of x,
+   the op, those of y, an equals sign in place of the bar, then those of the answer. */
+.question .equals { display: none; }
+.question.row { grid-template-columns: repeat(11, auto); }
+.question.row :is(.x, .y, .op, .equals, .answer) { grid-row: 1; }
+.question.row .x.hundreds { grid-column: 1; }
+.question.row .x.tens { grid-column: 2; }
+.question.row .x.ones { grid-column: 3; }
+.question.row .op { grid-column: 4; margin: 0 0.3em; }
+.question.row .y.hundreds { grid-column: 5; }
+.question.row .y.tens { grid-column: 6; }
+.question.row .y.ones { grid-column: 7; }
+.question.row .equals { display: block; grid-column: 8; margin: 0 0.3em; }
+.question.row .answer.hundreds { grid-column: 9; }
+.question.row .answer.tens { grid-column: 10; }
+.question.row .answer.ones { grid-column: 11; }
+.question.row .bar { display: none; }
 /* Just wide enough for one digit, so the digits of a number stay close together.
    Gray, except for the active box, which the next digit typed goes in. */
 .answer {
