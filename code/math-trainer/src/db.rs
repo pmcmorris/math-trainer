@@ -194,22 +194,34 @@ pub async fn set_hand(db: &SqlitePool, id: &str, hand: Hand) -> anyhow::Result<(
 }
 
 /// Starts a practice session for a student on an exercise at time `at`, returning its id.
+/// Whether the exercise is `at_goal` as it starts sets the rate all its answers pay at.
 pub async fn start_session(
     db: &SqlitePool,
     student_id: &str,
     exercise_slug: &str,
     at: i64,
+    at_goal: bool,
 ) -> sqlx::Result<i64> {
     sqlx::query_scalar(
-        "INSERT INTO practice_sessions (student_id, exercise_slug, started_at, ended_at) \
-         VALUES (?, ?, ?, ?) RETURNING id",
+        "INSERT INTO practice_sessions \
+         (student_id, exercise_slug, started_at, ended_at, at_goal) \
+         VALUES (?, ?, ?, ?, ?) RETURNING id",
     )
     .bind(student_id)
     .bind(exercise_slug)
     .bind(at)
     .bind(at)
+    .bind(at_goal)
     .fetch_one(db)
     .await
+}
+
+/// Whether a practice session's exercise was at its accuracy goal when the session started.
+pub async fn session_at_goal(db: &SqlitePool, session_id: i64) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT at_goal FROM practice_sessions WHERE id = ?")
+        .bind(session_id)
+        .fetch_one(db)
+        .await
 }
 
 /// Whether a practice session exists and is the given student's, on the given exercise.
@@ -1112,7 +1124,9 @@ mod tests {
             (three_days_ago + HOUR, 3000.0, false),
             (today, 4000.0, true),
         ] {
-            let session = start_session(&db, "erin", "mul-times-7", at).await.unwrap();
+            let session = start_session(&db, "erin", "mul-times-7", at, false)
+                .await
+                .unwrap();
             for number in 1..=2 {
                 let mistake = first_mistake && number == 1;
                 record_answer(
@@ -1160,7 +1174,7 @@ mod tests {
     async fn facts_are_totaled_with_swapped_facts_together() {
         let db = open_in_memory().await.unwrap();
         add_student(&db, "erin", "Erin").await.unwrap();
-        let session = start_session(&db, "erin", "mul-times-7", now_ms())
+        let session = start_session(&db, "erin", "mul-times-7", now_ms(), false)
             .await
             .unwrap();
         // 7 × 8 and 8 × 7 are one fact; 6 × 7 is another, with a long pause that counts
@@ -1210,7 +1224,7 @@ mod tests {
     async fn each_column_of_an_answer_records_its_fact_and_its_mistakes() {
         let db = open_in_memory().await.unwrap();
         add_student(&db, "erin", "Erin").await.unwrap();
-        let session = start_session(&db, "erin", "add-double-single-carry", now_ms())
+        let session = start_session(&db, "erin", "add-double-single-carry", now_ms(), false)
             .await
             .unwrap();
         let asked = |question_number| Asked {
@@ -1317,7 +1331,7 @@ mod tests {
     async fn answers_set_the_pace_in_their_exercise_once() {
         let db = open_in_memory().await.unwrap();
         add_student(&db, "erin", "Erin").await.unwrap();
-        let session = start_session(&db, "erin", "mul-times-7", now_ms())
+        let session = start_session(&db, "erin", "mul-times-7", now_ms(), false)
             .await
             .unwrap();
         assert_eq!(pace(&db, "erin", "mul-times-7").await.unwrap(), None);
@@ -1364,7 +1378,7 @@ mod tests {
         let db = open_in_memory().await.unwrap();
         add_student(&db, "erin", "Erin").await.unwrap();
         add_student(&db, "orion", "Orion").await.unwrap();
-        let session = start_session(&db, "erin", "mul-times-7", now_ms())
+        let session = start_session(&db, "erin", "mul-times-7", now_ms(), false)
             .await
             .unwrap();
         assert!(
@@ -1399,7 +1413,7 @@ mod tests {
             Stats::default()
         );
 
-        let times_7 = start_session(&db, "erin", "mul-times-7", now_ms())
+        let times_7 = start_session(&db, "erin", "mul-times-7", now_ms(), false)
             .await
             .unwrap();
         record_answer(
@@ -1427,7 +1441,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let times_8 = start_session(&db, "erin", "mul-times-8", now_ms())
+        let times_8 = start_session(&db, "erin", "mul-times-8", now_ms(), false)
             .await
             .unwrap();
         record_answer(
@@ -1438,10 +1452,10 @@ mod tests {
         .await
         .unwrap();
         // Sessions without answers, and other students' answers, are left out.
-        start_session(&db, "erin", "mul-times-9", now_ms())
+        start_session(&db, "erin", "mul-times-9", now_ms(), false)
             .await
             .unwrap();
-        let other = start_session(&db, "orion", "mul-times-7", now_ms())
+        let other = start_session(&db, "orion", "mul-times-7", now_ms(), false)
             .await
             .unwrap();
         record_answer(
@@ -1508,7 +1522,9 @@ mod tests {
             ("mul-times-8", now_ms() - 3 * DAY),
             ("mul-times-9", now_ms() - 10 * DAY),
         ] {
-            let session = start_session(&db, "erin", exercise, at).await.unwrap();
+            let session = start_session(&db, "erin", exercise, at, false)
+                .await
+                .unwrap();
             record_answer(&db, &answered(asked(session, 1, 7, 8), 1000.0, false), at)
                 .await
                 .unwrap();
@@ -1529,7 +1545,7 @@ mod tests {
         // The last practice is found however long ago it was.
         add_student(&db, "orion", "Orion").await.unwrap();
         let long_ago = now_ms() - 70 * DAY;
-        let session = start_session(&db, "orion", "mul-times-7", long_ago)
+        let session = start_session(&db, "orion", "mul-times-7", long_ago, false)
             .await
             .unwrap();
         record_answer(
@@ -1602,7 +1618,7 @@ mod tests {
         assert_eq!(waiting.len(), 2);
         assert_eq!(waiting[0].factor, 1.25);
 
-        let session = start_session(&db, "erin", "mul-times-7", now)
+        let session = start_session(&db, "erin", "mul-times-7", now, false)
             .await
             .unwrap();
         use_bonus(&db, waiting[0].id, session, 200, now)

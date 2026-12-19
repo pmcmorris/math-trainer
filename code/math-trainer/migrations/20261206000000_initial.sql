@@ -35,6 +35,9 @@ CREATE TABLE practice_sessions (
     -- Milliseconds of practice, added to with every answer: the time spent on the
     -- question, up to a limit per question, so idle time is not counted.
     practice_ms INTEGER NOT NULL DEFAULT 0 CHECK (practice_ms >= 0),
+    -- Whether the exercise was at its accuracy goal when the session started, which
+    -- lowers the rate all its answers pay at, even after the session itself reaches it.
+    at_goal INTEGER NOT NULL DEFAULT 0 CHECK (at_goal IN (0, 1)),
     CHECK (ended_at >= started_at)
 ) STRICT;
 

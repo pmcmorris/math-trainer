@@ -2672,7 +2672,13 @@ async fn exercise_key(
         }
         None if recorded => {
             let opened_at = db::now_ms() - state.elapsed.round() as i64;
-            let id = db::start_session(&db, &student.id, exercise.slug, opened_at).await?;
+            // Whether the exercise is at its goal is latched as the session starts, so the
+            // answers of a session that reaches it are all paid in full.
+            let at_goal = student_progress(&db, &student.id)
+                .await?
+                .of(exercise)
+                .at_goal();
+            let id = db::start_session(&db, &student.id, exercise.slug, opened_at, at_goal).await?;
             started = Some(id);
             Some(id)
         }
@@ -2716,13 +2722,10 @@ async fn exercise_key(
             .any(|bonus| bonus.exercise_slug == exercise.slug),
         _ => false,
     };
-    // An exercise already at its accuracy goal before this answer pays at a lower rate; the
-    // answer that brings it there still pays in full.
+    // An exercise already at its accuracy goal when the session started pays at a lower
+    // rate; a session that reaches the goal is paid in full to its end.
     let at_goal = match session {
-        Some(_) if complete => student_progress(&db, &student.id)
-            .await?
-            .of(exercise)
-            .at_goal(),
+        Some(id) if complete => db::session_at_goal(&db, id).await?,
         _ => false,
     };
     let gold = if failed {
@@ -3603,7 +3606,7 @@ mod tests {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
         db::add_student(&db, "orion", "Orion").await.unwrap();
-        let session = db::start_session(&db, "erin", "mul-times-7", db::now_ms())
+        let session = db::start_session(&db, "erin", "mul-times-7", db::now_ms(), false)
             .await
             .unwrap();
         let status = press(
@@ -3623,7 +3626,7 @@ mod tests {
     async fn guest_practice_is_not_recorded() {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
-        let session = db::start_session(&db, "erin", "mul-times-7", db::now_ms())
+        let session = db::start_session(&db, "erin", "mul-times-7", db::now_ms(), false)
             .await
             .unwrap();
         let status = press(
@@ -3668,7 +3671,7 @@ mod tests {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
         let session = Some(
-            db::start_session(&db, "erin", "mul-times-7", db::now_ms())
+            db::start_session(&db, "erin", "mul-times-7", db::now_ms(), false)
                 .await
                 .unwrap(),
         );
@@ -3853,10 +3856,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exercises_at_their_goal_pay_half_for_each_answer() {
+    async fn exercises_at_their_goal_pay_half_from_the_next_session() {
         let db = db::open_in_memory().await.unwrap();
         db::add_student(&db, "erin", "Erin").await.unwrap();
         let exercise = find_exercise("mul-times-7").unwrap();
+        // Gold per minute of practice in the last session, which the pace keeps near 1000
+        // before the rate.
+        let per_minute = |gold: u32| {
+            let db = db.clone();
+            async move {
+                let practice_ms: i64 = sqlx::query_scalar(
+                    "SELECT practice_ms FROM practice_sessions ORDER BY id DESC LIMIT 1",
+                )
+                .fetch_one(&db)
+                .await
+                .unwrap();
+                f64::from(gold) * 60_000.0 / practice_ms as f64
+            }
+        };
+
+        // The session that reaches the goal, partway through, is paid in full to its end.
         let practice = Practice {
             questions: Some(100),
             days_ago: 0,
@@ -3866,7 +3885,7 @@ mod tests {
             slow_facts: Vec::new(),
             missed_facts: Vec::new(),
         };
-        simulate_exercise(&db, "erin", Some(exercise.slug), &practice)
+        let simulated = simulate_exercise(&db, "erin", Some(exercise.slug), &practice)
             .await
             .unwrap();
         assert!(
@@ -3876,13 +3895,10 @@ mod tests {
                 .of(exercise)
                 .at_goal()
         );
+        let rate = per_minute(simulated.gold).await;
+        assert!(rate > 850.0, "{rate}");
 
-        // Clean answers at a pace that barely moves earn half their value.
-        let pace_before = db::pace(&db, "erin", exercise.slug)
-            .await
-            .unwrap()
-            .unwrap()
-            .practice_ms;
+        // The next session starts at the goal, so pays half.
         let again = Practice {
             questions: Some(20),
             minutes_ago: 0,
@@ -3891,21 +3907,8 @@ mod tests {
         let simulated = simulate_exercise(&db, "erin", Some(exercise.slug), &again)
             .await
             .unwrap();
-        let pace_after = db::pace(&db, "erin", exercise.slug)
-            .await
-            .unwrap()
-            .unwrap()
-            .practice_ms;
-        let half = |pace_ms: f64| 20.0 * gold::answer_value(None, pace_ms) / 2.0;
-        let (low, high) = (
-            half(pace_before.min(pace_after)) - 20.0,
-            half(pace_before.max(pace_after)),
-        );
-        let earned = f64::from(simulated.gold);
-        assert!(
-            low <= earned && earned <= high,
-            "{low} <= {earned} <= {high}"
-        );
+        let rate = per_minute(simulated.gold).await;
+        assert!((380.0..620.0).contains(&rate), "{rate}");
     }
 
     #[test]

@@ -82,7 +82,7 @@ first pace = the first answer's own practice time
 - Accuracy: 1 with no wrong keys, 0.8 with fewer wrong keys than the answer has digits (0.9 in an exercise with a bonus waiting, since the coach sends students to exercises they find hard), and 0 otherwise.
 - Heat: see below.
 - Rate: 0.5 in an exercise already at its accuracy goal (see [Exercises](#exercises)), and 1 otherwise, so students may still practice an exercise they have achieved, but earn more on those they have not.
-  It is judged before each answer, so the answer that brings an exercise to its goal pays in full, and an exercise that slips back below its goal pays in full again.
+  It is judged as each exercise starts and holds to its end, so an exercise that reaches its goal is paid in full for all its answers, and the next one pays half; an exercise that slips back below its goal pays in full again from the next start.
 
 For example, a student whose pace in an exercise is 1.4 seconds of practice an answer has answers worth `1000 × 1.4 / 60` = 23.3, so an answer typed cleanly earns `floor(1 × 1 × 1 × 23.3)` = 23 gold, or 11 once the exercise is at its goal.
 

@@ -52,7 +52,7 @@ A student's progress in an exercise is worked out from their recent answers to e
 - The goal is a fixed accuracy on every fact an exercise covers, rather than the student's own average, so an exercise can be achieved; progress sums each fact's accuracy up to the goal, so a strong fact never makes up for a weak one.
 - Exercises have no levels and no speed goals; speed is still used to pick a student's weakest facts.
 - Exercises are recommended, never locked.
-- An exercise at its goal can still be practiced, but its answers pay half the gold, judged by its progress now rather than by whether its goal was ever reached, so gold leads students to what they have not yet achieved.
+- An exercise at its goal can still be practiced, but its answers pay half the gold, judged by its progress as each practice session starts, rather than by whether its goal was ever reached, and held for the whole session so the exercise that reaches the goal is paid in full, so gold leads students to what they have not yet achieved.
 
 ### Make questions from the facts they test
 Questions are made by choosing the facts they test, then the numbers that ask them, rather than by choosing random numbers, so practice goes to the facts a student most needs.

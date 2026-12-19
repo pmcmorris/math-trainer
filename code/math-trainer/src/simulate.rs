@@ -193,7 +193,12 @@ pub async fn simulate_exercise(
 
     // Practice earlier the same day sets the student's heat, which multiplies their gold.
     let mut practice_ms_today = db::practice_ms_on_day(db, student_id, start).await? as f64;
-    let session_id = db::start_session(db, student_id, exercise.slug, start).await?;
+    // Whether the exercise is at its goal is latched as the session starts, as on the site.
+    let at_goal = student_progress(db, student_id)
+        .await?
+        .of(exercise)
+        .at_goal();
+    let session_id = db::start_session(db, student_id, exercise.slug, start, at_goal).await?;
     let asked = |question_number, question: Question| db::Asked {
         session_id,
         question_number,
@@ -239,10 +244,6 @@ pub async fn simulate_exercise(
                     .await?
                     .iter()
                     .any(|bonus| bonus.exercise_slug == exercise.slug);
-                let at_goal = student_progress(db, student_id)
-                    .await?
-                    .of(exercise)
-                    .at_goal();
                 let gold = gold::gold_for(value, digits, errors, heat, bonus, at_goal);
                 practice_ms_today += practice_ms;
                 let answered = db::Answered {
