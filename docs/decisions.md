@@ -57,7 +57,7 @@ A student's progress in an exercise is worked out from their recent answers to e
 
 ### Make questions from the facts they test
 Questions are made by choosing the facts they test, then the numbers that ask them, rather than by choosing random numbers, so practice goes to the facts a student most needs.
-- Facts are chosen by weight, favoring facts least accurate, whether never answered, answered only a few times, or recently missed, and facts not answered for days.
+- Facts are chosen by weight, favoring facts furthest from the accuracy goal, whether never answered, answered only a few times, or recently missed, and facts not answered for days; facts at the goal get no extra weight, so practice goes to what progress still needs.
 - A question worked in columns chooses each column's fact from right to left, within the limits its exercise sets, such as how many columns may carry.
 - Addition and multiplication facts are stored larger number first, and which way round to ask one is chosen separately.
 

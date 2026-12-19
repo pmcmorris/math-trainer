@@ -4200,10 +4200,12 @@ mod tests {
             i64::from(simulated.gold + gold::goal_award(false))
         );
 
-        // A goal already reached awards nothing again, even after slipping back.
+        // A goal already reached awards nothing again, even after slipping back. Every
+        // answer is wrong, so the exercise surely slips: a sloppier student could still bring
+        // every fact back to the goal, since questions go to the facts short of it.
         let sloppy = Practice {
             minutes_ago: 20,
-            mistake_rate: 0.5,
+            mistake_rate: 1.0,
             slow_facts: Vec::new(),
             missed_facts: Vec::new(),
             ..practice

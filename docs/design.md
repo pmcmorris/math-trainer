@@ -49,8 +49,9 @@ The rules live in `code/math-trainer/src/facts.rs`, and the numbers below are me
 - A question worked in columns, such as 47 + 5, chooses the fact for each column from right to left, from those the column can have given the carry from the column before, then which digit goes on top.
   The exercise can still limit the facts, such as allowing no carrying or carrying at most once, and an answer never has more digits than the exercise allows.
 - Facts are chosen by weight, from the student's last 5 answers that tested each, in any exercise.
-  A fact starts at 1, gains 36 times the accuracy it lacks (see [Facts](#facts)), and gains 0.25 for each day since it was last answered, up to 2.
-  So a fact never answered (37) is far likelier than one known well (1), and one with recent mistakes or few answers is asked again soon: 19 after one right answer, 10 after three, and 15.4 with 2 mistakes in 5.
+  A fact starts at 1, gains 36 times the share of the accuracy goal of 80% it lacks (see [Facts](#facts)), and gains 0.25 for each day since it was last answered, up to 2.
+  So a fact never answered (37) is far likelier than one at the goal (1), and one with recent mistakes or few answers is asked again soon: 14.5 after one right answer, 7 after two, 3.25 after three, and 10 with 2 mistakes in 5.
+  A fact at the goal, with 4 right answers or 1 mistake in its last 5, is as unlikely as one answered right 5 times, so questions go to the facts progress still needs.
 - The same question is never asked twice in a row.
   Asking a fact either way round means two questions in a row rarely share an answer without being kept apart on purpose.
 - The guest's practice is not recorded, so every fact is new to them and is chosen with equal chance.

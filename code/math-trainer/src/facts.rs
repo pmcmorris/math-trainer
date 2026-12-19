@@ -264,8 +264,9 @@ pub fn results(
         .collect()
 }
 
-/// Weight added to a fact, when choosing facts to test, for all of the accuracy it lacks,
-/// so a fact never answered, whose accuracy is 0, is likeliest of all.
+/// Weight added to a fact, when choosing facts to test, for all of the accuracy it lacks
+/// toward [`crate::mastery::GOAL_ACCURACY`], so a fact never answered, whose accuracy is 0,
+/// is likeliest of all, and a fact at the goal gets none.
 const INACCURACY_WEIGHT: f64 = 36.0;
 /// Weight added to a fact for each day since it was last answered, up to
 /// [`MAX_STALE_DAYS`].
@@ -283,8 +284,10 @@ struct Record {
 }
 
 /// How likely each fact is to be chosen for a question, from a student's recent answers
-/// to it: likeliest for facts never answered, then for those least accurate, whether from
-/// recent mistakes or too few answers, and for those not answered for days.
+/// to it: likeliest for facts never answered, then for those furthest from the accuracy
+/// goal, whether from recent mistakes or too few answers, and for those not answered for
+/// days. Facts at the goal are least likely, so questions go to the facts that progress
+/// still needs.
 #[derive(Default)]
 pub struct Weights {
     records: HashMap<Fact, Record>,
@@ -329,9 +332,10 @@ impl Weights {
             mistakes,
             crate::mastery::RECENT_ANSWERS as usize,
         );
+        let toward_goal = (accuracy / crate::mastery::GOAL_ACCURACY).min(1.0);
         let stale_days =
             ((self.now_ms - record.last_answered) as f64 / DAY_MS).clamp(0.0, MAX_STALE_DAYS);
-        1.0 + INACCURACY_WEIGHT * (1.0 - accuracy) + STALE_WEIGHT_PER_DAY * stale_days
+        1.0 + INACCURACY_WEIGHT * (1.0 - toward_goal) + STALE_WEIGHT_PER_DAY * stale_days
     }
 
     /// Chooses one of `options`, grouped by the fact each tests: a fact by its weight, then
@@ -524,11 +528,42 @@ mod tests {
         // Never answered is likeliest; recent mistakes and too few answers come next.
         assert_eq!(new, 37.0);
         assert!(new > weights.weight(few) && weights.weight(few) > weights.weight(missed));
-        assert!(weights.weight(missed) > 10.0 * weights.weight(known));
-        assert!(weights.weight(few) > 10.0 * weights.weight(known));
+        // 3 right of 5 is 60%, three quarters of the way to the goal; 1 right is 50%.
+        assert!((weights.weight(missed) - 10.0).abs() < 1e-9);
+        assert!((weights.weight(few) - 14.5).abs() < 1e-9);
         // A fact not answered for days is likelier than one answered today.
         let later = Weights::new(&recent, now + 4 * DAY_MS as i64);
         assert!(later.weight(known) > weights.weight(known));
+    }
+
+    #[test]
+    fn facts_at_the_accuracy_goal_are_least_likely() {
+        let now = 100 * DAY_MS as i64;
+        let answers = |fact: Fact, mistakes: &[bool]| {
+            mistakes
+                .iter()
+                .map(move |&mistake| db::RecentFactAnswer {
+                    fact: fact.slug(),
+                    ms_per_digit: 1000.0,
+                    mistake,
+                    answered_at: now,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (four_right, one_missed, three_right) = (
+            Fact::add(2, 1, false),
+            Fact::add(3, 1, false),
+            Fact::add(4, 1, false),
+        );
+        let mut recent = answers(four_right, &[false; 4]);
+        recent.extend(answers(one_missed, &[false, false, true, false, false]));
+        recent.extend(answers(three_right, &[false; 3]));
+        let weights = Weights::new(&recent, now);
+        // 4 right, or 4 right of 5, is at the goal of 80%, as much as 5 right.
+        assert_eq!(weights.weight(four_right), 1.0);
+        assert_eq!(weights.weight(one_missed), 1.0);
+        // 3 right is 75%, short of it.
+        assert!((weights.weight(three_right) - 3.25).abs() < 1e-9);
     }
 
     #[test]
