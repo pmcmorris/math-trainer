@@ -841,10 +841,12 @@ async fn skills(State(db): State<SqlitePool>, jar: CookieJar) -> Result<Response
     let Some(student) = current_student(&db, &jar).await? else {
         return Ok(Redirect::to("./").into_response());
     };
-    // Guest practice isn't recorded, so there is no progress to show.
+    // Guest practice isn't recorded, so there is no progress to show. The coach may clear
+    // some on the first visit of the day.
     let progress = if student.id == db::GUEST_ID {
         None
     } else {
+        coach(&db, &student.id, db::now_ms()).await?;
         Some(student_progress(&db, &student.id).await?)
     };
     Ok(page(
@@ -1010,21 +1012,30 @@ fn next_exercise(
 
 /// How likely each fact is to be chosen for a student's next question, from their recent
 /// answers to it. The guest's practice is not recorded, so every fact is new to them.
-async fn fact_weights(db: &SqlitePool, student_id: &str) -> sqlx::Result<facts::Weights> {
+async fn fact_weights(
+    db: &SqlitePool,
+    student_id: &str,
+    exercise: &Exercise,
+) -> sqlx::Result<facts::Weights> {
     if student_id == db::GUEST_ID {
         return Ok(facts::Weights::default());
     }
-    Ok(facts::Weights::new(
-        &db::recent_fact_answers(db, student_id, mastery::RECENT_ANSWERS).await?,
-        db::now_ms(),
-    ))
+    let answers = db::recent_fact_answers(db, student_id, mastery::RECENT_ANSWERS).await?;
+    let clears = mastery::Clears::new(&db::clears(db, student_id).await?);
+    let counted: Vec<db::RecentFactAnswer> = clears
+        .counted(exercise, &answers)
+        .into_iter()
+        .cloned()
+        .collect();
+    Ok(facts::Weights::new(&counted, db::now_ms()))
 }
 
 /// How close a registered student is to the accuracy goal of each exercise, from all their
-/// practice.
+/// practice since the coach last cleared it.
 async fn student_progress(db: &SqlitePool, student_id: &str) -> sqlx::Result<mastery::Progress> {
     Ok(mastery::progress(
         &db::recent_fact_answers(db, student_id, mastery::RECENT_ANSWERS).await?,
+        &mastery::Clears::new(&db::clears(db, student_id).await?),
     ))
 }
 
@@ -1052,31 +1063,56 @@ fn bonus_on<'a>(bonuses: &'a [db::Bonus], exercise: &Exercise) -> Option<&'a db:
 
 /// A registered student's standing, once the coach has given them today's bonuses.
 async fn student_standing(db: &SqlitePool, student_id: &str) -> sqlx::Result<Standing> {
-    let progress = student_progress(db, student_id).await?;
-    coach(db, student_id, &progress, db::now_ms()).await?;
+    coach(db, student_id, db::now_ms()).await?;
     Ok(Standing {
-        progress,
+        progress: student_progress(db, student_id).await?,
         bonuses: db::waiting_bonuses(db, student_id, db::now_ms()).await?,
     })
 }
 
-/// Has the coach give a registered student with `progress` their bonuses, unless it has
-/// already done so on the day of the time `at`.
-async fn coach(
-    db: &SqlitePool,
-    student_id: &str,
-    progress: &mastery::Progress,
-    at: i64,
-) -> sqlx::Result<()> {
+/// Days of practice before the coach's day, at most, that it judges a fact on.
+const COACH_DAYS: i64 = ADVICE_DAYS as i64;
+
+/// Has the coach coach a registered student, unless it has already done so on the day of
+/// the time `at`. It clears their progress on the slowest and the most missed fact of each
+/// op, judged on their answers since the fact was last cleared, over the last
+/// [`COACH_DAYS`] days at most, in the exercises that are not random; then on every random
+/// exercise at its goal; then gives them their bonuses, on the exercises they need most
+/// after that.
+async fn coach(db: &SqlitePool, student_id: &str, at: i64) -> sqlx::Result<()> {
     if db::coached_on(db, student_id, at).await? {
         return Ok(());
     }
+    let since = at - COACH_DAYS * 24 * 60 * 60 * 1000;
+    let totals = db::fact_totals_since_cleared(db, student_id, since).await?;
+    let facts = coach::facts_to_clear(totals);
+    let mut clears = mastery::Clears::new(&db::clears(db, student_id).await?);
+    for &fact in &facts {
+        clears.clear_fact(fact, at);
+    }
+    let answers = db::recent_fact_answers(db, student_id, mastery::RECENT_ANSWERS).await?;
+    let progress = mastery::progress(&answers, &clears);
+    let random: Vec<&'static Exercise> = ALL_EXERCISES
+        .iter()
+        .filter(|exercise| exercise.random && progress.of(exercise).at_goal())
+        .collect();
+    for exercise in &random {
+        clears.clear_exercise(exercise, at);
+    }
+    let progress = mastery::progress(&answers, &clears);
     let practiced = db::practiced_exercises(db, student_id).await?;
-    let bonuses: Vec<(&str, f64)> = coach::choose(progress, &practiced)
+    let bonuses: Vec<(&str, f64)> = coach::choose(&progress, &practiced)
         .into_iter()
         .map(|(exercise, factor)| (exercise.slug, factor))
         .collect();
-    db::give_bonuses(db, student_id, &bonuses, at).await?;
+    let fact_clears: Vec<String> = facts.iter().map(|fact| fact.slug()).collect();
+    let exercise_clears: Vec<&str> = random.iter().map(|exercise| exercise.slug).collect();
+    let coaching = db::Coaching {
+        fact_clears: &fact_clears,
+        exercise_clears: &exercise_clears,
+        bonuses: &bonuses,
+    };
+    db::coach_day(db, student_id, &coaching, at).await?;
     Ok(())
 }
 
@@ -2224,7 +2260,7 @@ async fn exercise(
     let bonus = standing
         .as_ref()
         .and_then(|standing| standing.bonus_on(exercise));
-    let weights = fact_weights(&db, &student.id).await?;
+    let weights = fact_weights(&db, &student.id, exercise).await?;
     let Question { op, x, y } = exercise.next_question(None, &weights);
     let digits = exercise
         .answer(op, x, y)
@@ -2892,7 +2928,7 @@ async fn exercise_key(
     // The question after this one, if this key press ends it without ending the exercise,
     // choosing its facts from the student's answers so far, this one included.
     let weights = if (complete || failed) && !finished {
-        fact_weights(&db, &student.id).await?
+        fact_weights(&db, &student.id, exercise).await?
     } else {
         facts::Weights::default()
     };
@@ -4012,6 +4048,119 @@ mod tests {
         assert!(gold::goal_award(true) > gold::goal_award(false));
     }
 
+    /// Records five answers at time `at` to every question of the exercise `slug`, in one
+    /// session, taking 1 second each, or 4 for the questions `slow`, and the first answer
+    /// to each question `missed` with a mistake.
+    async fn record_every_question(
+        db: &SqlitePool,
+        slug: &str,
+        at: i64,
+        slow: &[(u8, u8)],
+        missed: &[(u8, u8)],
+    ) {
+        let exercise = find_exercise(slug).unwrap();
+        let session = db::start_session(db, "erin", slug, at, false)
+            .await
+            .unwrap();
+        let mut number = 0;
+        for kind in exercise.kinds {
+            let op = kind.op();
+            for (x, y) in kind.questions() {
+                for repeat in 0..5 {
+                    number += 1;
+                    let elapsed_ms = if slow.contains(&(x, y)) {
+                        4000.0
+                    } else {
+                        1000.0
+                    };
+                    let answered = db::Answered {
+                        question: db::Asked {
+                            session_id: session,
+                            question_number: number,
+                            op: op.signal(),
+                            x,
+                            y,
+                        },
+                        answer: kind.answer(op, x, y).unwrap(),
+                        elapsed_ms,
+                        mistake: repeat == 0 && missed.contains(&(x, y)),
+                        failed: false,
+                        gold: 10,
+                        practice_ms: elapsed_ms,
+                        pace: None,
+                    };
+                    db::record_answer(db, &answered, at + i64::from(number))
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_coach_clears_the_weakest_facts_and_random_exercises_at_their_goal() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let day = 24 * 60 * 60 * 1000;
+        let now = db::now_ms();
+        // Yesterday every multiplication fact was answered well, but 7 × 8 slowly and
+        // 6 × 7 once wrongly.
+        record_every_question(&db, "mul-random", now - day, &[(7, 8)], &[(6, 7)]).await;
+        let at_goal = |progress: &mastery::Progress, slug: &str| {
+            progress.of(find_exercise(slug).unwrap()).at_goal()
+        };
+        let progress = student_progress(&db, "erin").await.unwrap();
+        for slug in ["mul-times-5", "mul-times-6", "mul-times-7", "mul-random"] {
+            assert!(at_goal(&progress, slug), "{slug}");
+        }
+
+        coach(&db, "erin", now).await.unwrap();
+        let clears = db::clears(&db, "erin").await.unwrap();
+        let mut facts: Vec<&str> = clears.facts.iter().map(|(fact, _)| fact.as_str()).collect();
+        facts.sort();
+        let mut expected = [
+            facts::Fact::multiply(6, 7).slug(),
+            facts::Fact::multiply(7, 8).slug(),
+        ];
+        expected.sort();
+        assert_eq!(facts, expected);
+        // The only random exercise at its goal is cleared.
+        assert_eq!(clears.exercises, [("mul-random".to_string(), now)]);
+        let progress = student_progress(&db, "erin").await.unwrap();
+        assert!(!at_goal(&progress, "mul-times-6"));
+        assert!(!at_goal(&progress, "mul-times-7"));
+        assert!(!at_goal(&progress, "mul-random"));
+        // Exercises without a cleared fact keep their progress.
+        assert!(at_goal(&progress, "mul-times-5"));
+        // And the cleared facts are asked more, as if never answered.
+        let weights = fact_weights(&db, "erin", find_exercise("mul-times-7").unwrap())
+            .await
+            .unwrap();
+        assert!(
+            weights.weight(facts::Fact::multiply(7, 8))
+                > weights.weight(facts::Fact::multiply(7, 9))
+        );
+
+        // The coach clears only once a day.
+        coach(&db, "erin", now + 1).await.unwrap();
+        assert_eq!(db::clears(&db, "erin").await.unwrap().facts.len(), 2);
+
+        // The next day, the facts cleared have no answers since, so the coach clears the
+        // slowest of the rest; 7 × 8 keeps the time it was cleared.
+        coach(&db, "erin", now + day).await.unwrap();
+        let clears = db::clears(&db, "erin").await.unwrap();
+        let cleared_at = |fact: facts::Fact| {
+            clears
+                .facts
+                .iter()
+                .find(|(slug, _)| *slug == fact.slug())
+                .map(|(_, at)| *at)
+        };
+        assert_eq!(cleared_at(facts::Fact::multiply(7, 8)), Some(now));
+        assert_eq!(clears.facts.len(), 3);
+        assert!(clears.facts.iter().any(|(_, at)| *at == now + day));
+    }
+
     #[tokio::test]
     async fn reaching_the_goal_awards_gold_once() {
         let db = db::open_in_memory().await.unwrap();
@@ -4095,9 +4244,17 @@ mod tests {
         let yesterday = now - 24 * 60 * 60 * 1000;
         let old = [("mul-times-9", 1.5)];
         assert!(
-            db::give_bonuses(&db, "erin", &old, yesterday)
-                .await
-                .unwrap()
+            db::coach_day(
+                &db,
+                "erin",
+                &db::Coaching {
+                    bonuses: &old,
+                    ..Default::default()
+                },
+                yesterday
+            )
+            .await
+            .unwrap()
         );
         // Today's bonuses, given before the coach would give its own.
         let bonuses = [
@@ -4105,7 +4262,19 @@ mod tests {
             ("mul-times-7", 1.25),
             ("mul-times-8", 1.5),
         ];
-        assert!(db::give_bonuses(&db, "erin", &bonuses, now).await.unwrap());
+        assert!(
+            db::coach_day(
+                &db,
+                "erin",
+                &db::Coaching {
+                    bonuses: &bonuses,
+                    ..Default::default()
+                },
+                now
+            )
+            .await
+            .unwrap()
+        );
         let page = read_body(skill_page(&db, "erin", "multiplication").await).await;
         // Only one bonus is active at a time: the lowest.
         assert!(page.contains("Bonus ×1.25 gold."), "{page}");
@@ -4178,7 +4347,7 @@ mod tests {
             })
             .collect();
         Standing {
-            progress: mastery::progress(&answers),
+            progress: mastery::progress(&answers, &mastery::Clears::default()),
             bonuses: Vec::new(),
         }
     }

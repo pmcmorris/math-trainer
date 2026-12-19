@@ -6,9 +6,9 @@ use anyhow::{Context, bail};
 use sqlx::SqlitePool;
 
 use crate::{
-    ALL_EXERCISES, EXERCISE_QUESTIONS, Exercise, Op, Question, SHOW_ANSWER_FOR, coach, db, facts,
-    find_exercise, gold, mastery, practice_for, reach_goal, student_progress, typing_order,
-    use_bonus,
+    ALL_EXERCISES, EXERCISE_QUESTIONS, Exercise, Op, Question, SHOW_ANSWER_FOR, coach, db,
+    fact_weights, facts, find_exercise, gold, practice_for, reach_goal, student_progress,
+    typing_order, use_bonus,
 };
 
 /// The chance that the simulated student pauses on a question, to try out the limit on
@@ -160,11 +160,15 @@ pub async fn simulate_exercise(
         None => &ALL_EXERCISES[rand::random_range(0..ALL_EXERCISES.len())],
     };
 
+    // The coach coaches the student for the day, if it has not yet, as on the site: on the
+    // day the exercise ends, before its questions are chosen, since it may clear progress.
+    let ends_at = db::now_ms()
+        - i64::from(practice.days_ago) * DAY_MS
+        - i64::from(practice.minutes_ago) * MINUTE_MS;
+    coach(db, student_id, ends_at).await?;
+
     // Questions choose their facts from the student's answers so far, as on the site.
-    let mut weights = facts::Weights::new(
-        &db::recent_fact_answers(db, student_id, mastery::RECENT_ANSWERS).await?,
-        db::now_ms(),
-    );
+    let mut weights = fact_weights(db, student_id, exercise).await?;
     let plan = plan_exercise(exercise, practice, &mut weights);
     // Whether the simulated exercise runs to its end, which uses up one of its bonuses.
     let completes = practice
@@ -176,20 +180,8 @@ pub async fn simulate_exercise(
         Planned::Answer { at, .. } => at.max(last),
         Planned::WrongKey { .. } => last,
     });
-    let start = db::now_ms()
-        - i64::from(practice.days_ago) * DAY_MS
-        - i64::from(practice.minutes_ago) * MINUTE_MS
-        - last_at.round() as i64;
+    let start = ends_at - last_at.round() as i64;
     let time = |at: f64| start + at.round() as i64;
-    // The coach gives the student their bonuses for the day, if it has not yet, as on the
-    // site.
-    coach(
-        db,
-        student_id,
-        &student_progress(db, student_id).await?,
-        start,
-    )
-    .await?;
 
     // Practice earlier the same day sets the student's heat, which multiplies their gold.
     let mut practice_ms_today = db::practice_ms_on_day(db, student_id, start).await? as f64;

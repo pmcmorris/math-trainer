@@ -194,3 +194,22 @@ CREATE TABLE coach_days (
     day TEXT NOT NULL,
     PRIMARY KEY (student_id, day)
 ) STRICT;
+
+-- When the coach last cleared a student's progress on a fact in the exercises that are not
+-- random: their answers to the fact before then no longer count there, toward progress or
+-- toward which questions are asked. Answers are kept, so statistics are unchanged.
+CREATE TABLE fact_clears (
+    student_id TEXT NOT NULL REFERENCES students (id) ON DELETE CASCADE,
+    fact TEXT NOT NULL,
+    cleared_at INTEGER NOT NULL,
+    PRIMARY KEY (student_id, fact)
+) STRICT;
+
+-- When the coach last cleared a student's progress on a random exercise, which it does
+-- once the exercise reaches its goal: their answers before then no longer count there.
+CREATE TABLE exercise_clears (
+    student_id TEXT NOT NULL REFERENCES students (id) ON DELETE CASCADE,
+    exercise_slug TEXT NOT NULL,
+    cleared_at INTEGER NOT NULL,
+    PRIMARY KEY (student_id, exercise_slug)
+) STRICT;

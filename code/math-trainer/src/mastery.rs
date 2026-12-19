@@ -10,6 +10,10 @@
 //!
 //! So a fact past the goal does not make up for one short of it, and the exercise is at
 //! its goal only once every fact is.
+//!
+//! The coach clears progress (see [`Clears`]): answers to a fact from before it last
+//! cleared the fact no longer count in the exercises that are not random, and answers from
+//! before it last cleared a random exercise no longer count in that exercise.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -66,25 +70,92 @@ impl Progress {
     }
 }
 
-/// Works out a student's progress from their [`RECENT_ANSWERS`] most recent answers that
-/// tested each fact.
-pub fn progress(fact_answers: &[db::RecentFactAnswer]) -> Progress {
-    // Answers and mistakes for each fact.
-    let mut by_fact: HashMap<Fact, (usize, usize)> = HashMap::new();
-    for answer in fact_answers {
-        if let Some(fact) = Fact::from_slug(&answer.fact) {
-            let (answers, mistakes) = by_fact.entry(fact).or_default();
-            *answers += 1;
-            *mistakes += usize::from(answer.mistake);
+/// When the coach last cleared a student's progress, which decides which of their answers
+/// count in each exercise.
+#[derive(Debug, Default)]
+pub struct Clears {
+    /// When each fact was last cleared, for the exercises that are not random.
+    facts: HashMap<Fact, i64>,
+    /// When each random exercise was last cleared, by slug.
+    exercises: HashMap<String, i64>,
+}
+
+impl Clears {
+    pub fn new(clears: &db::Clears) -> Self {
+        Clears {
+            facts: clears
+                .facts
+                .iter()
+                .filter_map(|(fact, at)| Some((Fact::from_slug(fact)?, *at)))
+                .collect(),
+            exercises: clears.exercises.iter().cloned().collect(),
         }
     }
-    let exercises = FACTS
+
+    /// Clears a fact at time `at`, in the exercises that are not random.
+    pub fn clear_fact(&mut self, fact: Fact, at: i64) {
+        self.facts.insert(fact, at);
+    }
+
+    /// Clears a random exercise at time `at`.
+    pub fn clear_exercise(&mut self, exercise: &Exercise, at: i64) {
+        self.exercises.insert(exercise.slug.to_string(), at);
+    }
+
+    /// Whether an answer to `fact` at time `answered_at` counts in `exercise`: whether it
+    /// came after the fact, or for a random exercise the exercise, was last cleared.
+    pub fn counts(&self, exercise: &Exercise, fact: Fact, answered_at: i64) -> bool {
+        let cleared_at = if exercise.random {
+            self.exercises.get(exercise.slug)
+        } else {
+            self.facts.get(&fact)
+        };
+        cleared_at.is_none_or(|&cleared_at| answered_at > cleared_at)
+    }
+
+    /// The answers of `fact_answers` that count in `exercise`.
+    pub fn counted<'a>(
+        &self,
+        exercise: &Exercise,
+        fact_answers: &'a [db::RecentFactAnswer],
+    ) -> Vec<&'a db::RecentFactAnswer> {
+        fact_answers
+            .iter()
+            .filter(|answer| {
+                Fact::from_slug(&answer.fact)
+                    .is_some_and(|fact| self.counts(exercise, fact, answer.answered_at))
+            })
+            .collect()
+    }
+}
+
+/// Works out a student's progress from their [`RECENT_ANSWERS`] most recent answers that
+/// tested each fact, counting in each exercise only those after the coach's `clears`.
+pub fn progress(fact_answers: &[db::RecentFactAnswer], clears: &Clears) -> Progress {
+    // When each fact was answered, and whether with a mistake.
+    let mut by_fact: HashMap<Fact, Vec<(i64, bool)>> = HashMap::new();
+    for answer in fact_answers {
+        if let Some(fact) = Fact::from_slug(&answer.fact) {
+            by_fact
+                .entry(fact)
+                .or_default()
+                .push((answer.answered_at, answer.mistake));
+        }
+    }
+    let exercises = ALL_EXERCISES
         .iter()
-        .map(|facts| {
+        .zip(FACTS.iter())
+        .map(|(exercise, facts)| {
             let capped: f64 = facts
                 .iter()
-                .map(|fact| {
-                    let (answers, mistakes) = by_fact.get(fact).copied().unwrap_or_default();
+                .map(|&fact| {
+                    let (mut answers, mut mistakes) = (0, 0);
+                    for &(answered_at, mistake) in by_fact.get(&fact).into_iter().flatten() {
+                        if clears.counts(exercise, fact, answered_at) {
+                            answers += 1;
+                            mistakes += usize::from(mistake);
+                        }
+                    }
                     accuracy(answers, mistakes, RECENT_ANSWERS as usize).min(GOAL_ACCURACY)
                 })
                 .sum();
@@ -152,7 +223,7 @@ mod tests {
 
     #[test]
     fn nothing_answered_is_no_progress() {
-        let times_7 = of(&progress(&[]), "mul-times-7");
+        let times_7 = of(&progress(&[], &Clears::default()), "mul-times-7");
         assert_eq!(times_7.toward_goal, 0.0);
         assert!(!times_7.started);
     }
@@ -160,7 +231,7 @@ mod tests {
     #[test]
     fn every_fact_at_the_goal_reaches_it() {
         // Four right answers each is 80%, the goal.
-        let times_7 = of(&progress(&times(7, 4)), "mul-times-7");
+        let times_7 = of(&progress(&times(7, 4), &Clears::default()), "mul-times-7");
         assert!(times_7.at_goal());
         assert!(times_7.started);
     }
@@ -174,7 +245,7 @@ mod tests {
             .filter(|answer| answer.fact != Fact::multiply(9, 7).slug())
             .collect();
         answers.push(answer(Fact::multiply(9, 7), false));
-        let times_7 = of(&progress(&answers), "mul-times-7");
+        let times_7 = of(&progress(&answers, &Clears::default()), "mul-times-7");
         let expected = (7.0 * 0.8 + 0.5) / (0.8 * 8.0);
         assert!((times_7.toward_goal - expected).abs() < 1e-9);
         assert!(!times_7.at_goal());
@@ -182,7 +253,7 @@ mod tests {
 
     #[test]
     fn facts_count_toward_every_exercise_that_tests_them() {
-        let progress = progress(&times(7, 5));
+        let progress = progress(&times(7, 5), &Clears::default());
         // Times 8 tests 8 × 7 among 7 facts not yet answered.
         let times_8 = of(&progress, "mul-times-8");
         assert!(times_8.started);

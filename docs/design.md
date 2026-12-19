@@ -114,6 +114,13 @@ The coach lives in `code/math-trainer/src/coach.rs`.
 - For now the coach gives two ×1.5 bonuses and two ×1.25 bonuses, the ×1.5 bonuses to the exercises furthest from their accuracy goal among those the student has practiced, then those they have not, and only then those already at their goal.
   A coach that runs daily and decides what each student should focus on will replace this.
 - The coach gives a student their bonuses the first time their exercises are shown on a day, in the server's time zone, recorded in the `coach_days` table, and a simulated exercise does the same on its own day.
+- Before giving bonuses, the coach clears progress, so students keep practicing what they find hard; bonuses then go to the exercises that need them after clearing.
+  - For each op, addition, subtraction, multiplication and division, it clears the fact with the slowest time per digit and the fact with the most mistakes, as the skills pages judge them, in the exercises that are not random.
+    It judges each fact only on answers since the fact was last cleared, over the last 14 days at most, so a fact just cleared needs 3 new answers before it can be picked again.
+  - It clears every random exercise at its goal, so the goal of a random exercise can be worked toward over several days, and once reached is earned again.
+  - Clearing does not delete answers, so statistics are unchanged; answers from before the clear no longer count toward the exercise's progress or toward which questions it asks, so a cleared fact is asked as often as one never answered.
+    Clears are kept in the `fact_clears` and `exercise_clears` tables.
+  - A goal reached before still awards its gold only once.
 - Bonuses are kept in the `bonuses` table, and last only the day they are given, to reward practicing every day: those not used by the end of the day are gone.
 - Answers pay their gold as they are answered, but a bonus pays only on completing the exercise, answering or failing its last question: a ×1.5 bonus pays `floor(gold earned in the exercise × 0.5)`.
   Leaving an exercise unfinished pays nothing for its bonus, so restarting an exercise to keep a bonus earns nothing from it.

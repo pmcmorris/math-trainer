@@ -878,6 +878,34 @@ pub struct RecentFactAnswer {
     pub answered_at: i64,
 }
 
+/// A student's totals for each fact over the sessions started at or after `since`, in Unix
+/// milliseconds, counting only answers given after the coach last cleared the fact, in
+/// order of their names.
+pub async fn fact_totals_since_cleared(
+    db: &SqlitePool,
+    student_id: &str,
+    since: i64,
+) -> sqlx::Result<Vec<FactTotals>> {
+    sqlx::query_as(concat!(
+        "SELECT f.fact, COUNT(*) AS answers, SUM(f.mistake) AS mistakes, \
+             AVG(",
+        ms_per_digit_sql!(),
+        ") AS mean_ms_per_digit \
+         FROM answer_facts f \
+         JOIN answers a ON a.id = f.answer_id \
+         JOIN practice_sessions s ON s.id = a.session_id \
+         LEFT JOIN fact_clears c ON c.student_id = s.student_id AND c.fact = f.fact \
+         WHERE s.student_id = ?1 AND s.started_at >= ?2 \
+           AND (c.cleared_at IS NULL OR a.answered_at > c.cleared_at) \
+         GROUP BY f.fact ORDER BY f.fact",
+    ))
+    .bind(student_id)
+    .bind(since)
+    .bind(crate::MAX_PRACTICE_PER_DIGIT_MS)
+    .fetch_all(db)
+    .await
+}
+
 /// A student's `count` most recent answers that tested each fact, over all time and every
 /// exercise, newest first within each fact.
 pub async fn recent_fact_answers(
@@ -1034,13 +1062,47 @@ pub async fn coached_on(db: &SqlitePool, student_id: &str, at: i64) -> sqlx::Res
     .await
 }
 
-/// Gives a student `bonuses`, as exercise slugs and factors, at time `at`, unless the coach
-/// has already given them their bonuses that day, in the server's time zone. Returns whether
-/// they were given.
-pub async fn give_bonuses(
+/// What the coach does for a student once a day.
+#[derive(Debug, Default)]
+pub struct Coaching<'a> {
+    /// Facts whose progress it clears in the exercises that are not random, by name.
+    pub fact_clears: &'a [String],
+    /// Random exercises whose progress it clears, by slug.
+    pub exercise_clears: &'a [&'a str],
+    /// Bonuses it gives, as exercise slugs and factors.
+    pub bonuses: &'a [(&'a str, f64)],
+}
+
+/// When the coach last cleared a student's progress: on each fact, in the exercises that
+/// are not random, and on each random exercise, as names or slugs and Unix milliseconds.
+#[derive(Debug, Default)]
+pub struct Clears {
+    pub facts: Vec<(String, i64)>,
+    pub exercises: Vec<(String, i64)>,
+}
+
+/// When the coach last cleared a student's progress on each fact and random exercise.
+pub async fn clears(db: &SqlitePool, student_id: &str) -> sqlx::Result<Clears> {
+    Ok(Clears {
+        facts: sqlx::query_as("SELECT fact, cleared_at FROM fact_clears WHERE student_id = ?")
+            .bind(student_id)
+            .fetch_all(db)
+            .await?,
+        exercises: sqlx::query_as(
+            "SELECT exercise_slug, cleared_at FROM exercise_clears WHERE student_id = ?",
+        )
+        .bind(student_id)
+        .fetch_all(db)
+        .await?,
+    })
+}
+
+/// Records the coach's `coaching` of a student at time `at`, unless the coach has already
+/// coached them that day, in the server's time zone. Returns whether it was recorded.
+pub async fn coach_day(
     db: &SqlitePool,
     student_id: &str,
-    bonuses: &[(&str, f64)],
+    coaching: &Coaching<'_>,
     at: i64,
 ) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;
@@ -1056,7 +1118,31 @@ pub async fn give_bonuses(
     .rows_affected()
         == 1;
     if new_day {
-        for (exercise_slug, factor) in bonuses {
+        for fact in coaching.fact_clears {
+            sqlx::query(
+                "INSERT INTO fact_clears (student_id, fact, cleared_at) VALUES (?, ?, ?) \
+                 ON CONFLICT (student_id, fact) DO UPDATE SET cleared_at = excluded.cleared_at",
+            )
+            .bind(student_id)
+            .bind(fact)
+            .bind(at)
+            .execute(&mut *tx)
+            .await?;
+        }
+        for exercise_slug in coaching.exercise_clears {
+            sqlx::query(
+                "INSERT INTO exercise_clears (student_id, exercise_slug, cleared_at) \
+                 VALUES (?, ?, ?) \
+                 ON CONFLICT (student_id, exercise_slug) \
+                 DO UPDATE SET cleared_at = excluded.cleared_at",
+            )
+            .bind(student_id)
+            .bind(exercise_slug)
+            .bind(at)
+            .execute(&mut *tx)
+            .await?;
+        }
+        for &(exercise_slug, factor) in coaching.bonuses {
             sqlx::query(
                 "INSERT INTO bonuses (student_id, exercise_slug, factor, given_at) \
                  VALUES (?, ?, ?, ?)",
@@ -1610,9 +1696,33 @@ mod tests {
         let now = now_ms();
         assert!(!coached_on(&db, "erin", now).await.unwrap());
         let bonuses = [("mul-times-7", 1.5), ("mul-times-7", 1.25)];
-        assert!(give_bonuses(&db, "erin", &bonuses, now).await.unwrap());
+        assert!(
+            coach_day(
+                &db,
+                "erin",
+                &Coaching {
+                    bonuses: &bonuses,
+                    ..Default::default()
+                },
+                now
+            )
+            .await
+            .unwrap()
+        );
         assert!(coached_on(&db, "erin", now).await.unwrap());
-        assert!(!give_bonuses(&db, "erin", &bonuses, now).await.unwrap());
+        assert!(
+            !coach_day(
+                &db,
+                "erin",
+                &Coaching {
+                    bonuses: &bonuses,
+                    ..Default::default()
+                },
+                now
+            )
+            .await
+            .unwrap()
+        );
         // Lowest factor first.
         let waiting = waiting_bonuses(&db, "erin", now).await.unwrap();
         assert_eq!(waiting.len(), 2);
