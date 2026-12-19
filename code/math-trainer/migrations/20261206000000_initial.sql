@@ -140,13 +140,15 @@ CREATE TABLE gold_awards (
 CREATE INDEX gold_awards_student ON gold_awards (student_id);
 
 -- A student's pace in an exercise: a rolling average of the practice time, in
--- milliseconds, of their answers to it, failed questions left out. Each answer moves it
--- a step toward that answer's practice time. It sets what their next answer is worth, so
--- that they earn the same gold for each minute of practice whatever their pace.
+-- milliseconds, of their answers to it, failed questions left out, over the number of
+-- answers it averages, up to 10. Each answer moves it toward that answer's practice time.
+-- It sets what their next answer is worth, so that they earn the same gold for each
+-- minute of practice whatever their pace.
 CREATE TABLE answer_paces (
     student_id TEXT NOT NULL REFERENCES students (id) ON DELETE CASCADE,
     exercise_slug TEXT NOT NULL,
     practice_ms REAL NOT NULL CHECK (practice_ms > 0),
+    answers INTEGER NOT NULL CHECK (answers > 0),
     PRIMARY KEY (student_id, exercise_slug)
 ) STRICT;
 

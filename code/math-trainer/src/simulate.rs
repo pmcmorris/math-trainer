@@ -232,10 +232,8 @@ pub async fn simulate_exercise(
                 practice_ms,
                 at,
             } => {
-                let pace_ms = db::pace(db, student_id, exercise.slug)
-                    .await?
-                    .unwrap_or_else(|| gold::starting_pace(digits));
-                let value = gold::answer_value(pace_ms);
+                let pace = db::pace(db, student_id, exercise.slug).await?;
+                let value = gold::answer_value(pace, practice_ms);
                 let heat = gold::heat(practice_ms_today);
                 let bonus = db::waiting_bonuses(db, student_id, time(at))
                     .await?
@@ -255,7 +253,7 @@ pub async fn simulate_exercise(
                     failed: false,
                     gold,
                     practice_ms,
-                    pace_ms: Some(gold::next_pace(pace_ms, practice_ms)),
+                    pace: Some(gold::next_pace(pace, practice_ms)),
                 };
                 db::record_answer(db, &answered, time(at)).await?;
                 if let Some(gold) = reach_goal(db, student_id, exercise, time(at)).await? {

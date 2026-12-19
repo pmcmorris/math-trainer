@@ -257,7 +257,7 @@ pub struct Answered<'a> {
     /// up to the question's limit, plus the time its answer is shown.
     pub practice_ms: f64,
     /// The student's pace in the session's exercise after this answer, if it moves it.
-    pub pace_ms: Option<f64>,
+    pub pace: Option<crate::gold::Pace>,
 }
 
 /// Records a question answered at time `at`, adds its practice time to its session, sets
@@ -273,7 +273,7 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>, at: i64) ->
         failed,
         gold,
         practice_ms,
-        pace_ms,
+        pace,
     } = answered;
     let mut tx = db.begin().await?;
     let inserted = sqlx::query(
@@ -307,14 +307,15 @@ pub async fn record_answer(db: &SqlitePool, answered: &Answered<'_>, at: i64) ->
     } else {
         0
     };
-    if let Some(pace_ms) = pace_ms.filter(|_| inserted) {
+    if let Some(pace) = pace.filter(|_| inserted) {
         sqlx::query(
-            "INSERT INTO answer_paces (student_id, exercise_slug, practice_ms) \
-             SELECT student_id, exercise_slug, ? FROM practice_sessions WHERE id = ? \
+            "INSERT INTO answer_paces (student_id, exercise_slug, practice_ms, answers) \
+             SELECT student_id, exercise_slug, ?, ? FROM practice_sessions WHERE id = ? \
              ON CONFLICT (student_id, exercise_slug) \
-             DO UPDATE SET practice_ms = excluded.practice_ms",
+             DO UPDATE SET practice_ms = excluded.practice_ms, answers = excluded.answers",
         )
-        .bind(pace_ms)
+        .bind(pace.practice_ms)
+        .bind(pace.answers)
         .bind(asked.session_id)
         .execute(&mut *tx)
         .await?;
@@ -895,20 +896,24 @@ pub async fn recent_fact_answers(
     .await
 }
 
-/// A student's pace in an exercise, in milliseconds of practice an answer, if they have
-/// answered any of its questions.
+/// A student's pace in an exercise, if they have answered any of its questions.
 pub async fn pace(
     db: &SqlitePool,
     student_id: &str,
     exercise_slug: &str,
-) -> sqlx::Result<Option<f64>> {
-    sqlx::query_scalar(
-        "SELECT practice_ms FROM answer_paces WHERE student_id = ? AND exercise_slug = ?",
+) -> sqlx::Result<Option<crate::gold::Pace>> {
+    let row: Option<(f64, u32)> = sqlx::query_as(
+        "SELECT practice_ms, answers FROM answer_paces \
+         WHERE student_id = ? AND exercise_slug = ?",
     )
     .bind(student_id)
     .bind(exercise_slug)
     .fetch_optional(db)
-    .await
+    .await?;
+    Ok(row.map(|(practice_ms, answers)| crate::gold::Pace {
+        practice_ms,
+        answers,
+    }))
 }
 
 /// Records that a student reached the accuracy goal of an exercise at time `at`, awarding
@@ -1229,7 +1234,7 @@ mod tests {
             failed: false,
             gold: 1,
             practice_ms: 2000.0,
-            pace_ms: None,
+            pace: None,
         };
         record_answer(&db, &answered(1, true), now_ms())
             .await
@@ -1304,7 +1309,7 @@ mod tests {
             failed: false,
             gold: if mistake { 0 } else { 4 },
             practice_ms: elapsed_ms.min(10_000.0),
-            pace_ms: None,
+            pace: None,
         }
     }
 
@@ -1316,33 +1321,39 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pace(&db, "erin", "mul-times-7").await.unwrap(), None);
+        let paced = |practice_ms, answers| {
+            Some(crate::gold::Pace {
+                practice_ms,
+                answers,
+            })
+        };
         let first = Answered {
-            pace_ms: Some(1500.0),
+            pace: paced(1500.0, 1),
             ..answered(asked(session, 1, 7, 8), 1200.0, false)
         };
         record_answer(&db, &first, now_ms()).await.unwrap();
         assert_eq!(
             pace(&db, "erin", "mul-times-7").await.unwrap(),
-            Some(1500.0)
+            paced(1500.0, 1)
         );
         // A resent answer is not counted again.
         let resent = Answered {
-            pace_ms: Some(1400.0),
+            pace: paced(1400.0, 2),
             ..answered(asked(session, 1, 7, 8), 1200.0, false)
         };
         record_answer(&db, &resent, now_ms()).await.unwrap();
         assert_eq!(
             pace(&db, "erin", "mul-times-7").await.unwrap(),
-            Some(1500.0)
+            paced(1500.0, 1)
         );
         let second = Answered {
-            pace_ms: Some(1400.0),
+            pace: paced(1400.0, 2),
             ..answered(asked(session, 2, 7, 9), 1200.0, false)
         };
         record_answer(&db, &second, now_ms()).await.unwrap();
         assert_eq!(
             pace(&db, "erin", "mul-times-7").await.unwrap(),
-            Some(1400.0)
+            paced(1400.0, 2)
         );
         // Other exercises have their own pace.
         assert_eq!(pace(&db, "erin", "mul-times-8").await.unwrap(), None);

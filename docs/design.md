@@ -68,16 +68,17 @@ The rules live in `code/math-trainer/src/gold.rs`, and the numbers below are mea
 ```
 gold = floor(accuracy × heat × rate × value)
 value = 1000 × pace in minutes
-pace after an answer = (60 × pace before it + the answer's practice time) / 61
-starting pace = the practice time that 0.5 + 25 × digits pays for
+pace after an answer = (n × pace before it + the answer's practice time) / (n + 1)
+  where n = answers the pace averages so far, up to 9
+first pace = the first answer's own practice time
 ```
 
 - Value: adapts to the student, so answering at their own pace earns 1000 gold per minute of practice before the other factors.
   It is the gold 1000 per minute pays for the student's pace in the exercise: a rolling average of the practice time of their answers to it, failed questions left out.
   Practice time is an answer's time, up to its limit, plus the time its answer is shown.
-  Each answer is valued by the pace before it, then moves the pace with a weight of 1 against the pace's 60, so the pace follows the student's recent answers without keeping them; only the pace is stored.
-  A student new to an exercise starts at the pace that `0.5 + 25 × digits` gold pays for, 1.53 seconds for a one-digit answer, so their first answers are worth that and the value moves toward their own pace as they practice.
-  The guest's answers keep the starting value.
+  Each answer is valued by the pace before it, then moves the pace: until the student has 10 answers in the exercise the pace is the plain average of all of them, and after that each answer replaces a tenth of it, so the pace follows about the last 10 answers without keeping them; only the pace and how many answers it averages are stored.
+  A student new to an exercise has no pace, so their first answer is paced by its own practice time and earns the full rate for it, whatever its length.
+  The guest's answers are not recorded, so each is paced by itself.
 - Accuracy: 1 with no wrong keys, 0.8 with fewer wrong keys than the answer has digits (0.9 in an exercise with a bonus waiting, since the coach sends students to exercises they find hard), and 0 otherwise.
 - Heat: see below.
 - Rate: 0.5 in an exercise already at its accuracy goal (see [Exercises](#exercises)), and 1 otherwise, so students may still practice an exercise they have achieved, but earn more on those they have not.
@@ -122,6 +123,7 @@ Bonuses are shown wherever an exercise can be chosen and while it is practiced:
 ### Goal Award
 
 The first time an answer brings an exercise to its accuracy goal (see [Exercises](#exercises)), it awards 1000 gold, once.
+The random exercises, which mix a skill's facts at random (Multiplication: random, Division: random, and Random), award 2000 instead, since reaching their goal takes the whole skill.
 The exercises whose goal a student has reached are kept in the `goals_reached` table, since progress is otherwise worked out from recent answers, so an exercise that slips back and reaches its goal again awards nothing more.
 The goal may be reached by practicing its facts in another exercise; it is recorded once an answer in the exercise itself shows it.
 The last award in the nav bar says the goal is reached, with its gold, and the summary of the completed exercise shows it too.

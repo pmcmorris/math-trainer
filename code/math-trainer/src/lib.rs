@@ -1081,7 +1081,7 @@ async fn coach(
 }
 
 /// Records, at time `at`, that a student has reached an exercise's accuracy goal if they
-/// have and had not before, awarding [`gold::GOAL_AWARD`] for it. Returns the gold awarded
+/// have and had not before, awarding [`gold::goal_award`] for it. Returns the gold awarded
 /// if the goal is newly reached.
 async fn reach_goal(
     db: &SqlitePool,
@@ -1093,7 +1093,7 @@ async fn reach_goal(
     if !progress.of(exercise).at_goal() {
         return Ok(None);
     }
-    let award = gold::GOAL_AWARD;
+    let award = gold::goal_award(exercise.random);
     Ok(db::reach_goal(db, student_id, exercise.slug, award, at)
         .await?
         .then_some(award))
@@ -1711,6 +1711,9 @@ struct Exercise {
     /// Whether the button is a small tile in a grid, for a short label in a long run of
     /// similar exercises, rather than a full-width button.
     tile: bool,
+    /// Whether the exercise mixes a skill's facts at random, such as all the times tables,
+    /// so reaching its goal shows the whole skill and awards more gold.
+    random: bool,
     /// The kinds of question the exercise asks; each question picks one with equal chance.
     kinds: &'static [Kind],
 }
@@ -1723,6 +1726,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Addition,
         label: "Single digits, no carrying",
         tile: false,
+        random: false,
         kinds: &[ADD_SINGLE_NO_CARRY],
     },
     Exercise {
@@ -1731,6 +1735,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Addition,
         label: "Two digits plus one digit, with carrying",
         tile: false,
+        random: false,
         kinds: &[ADD_DOUBLE_SINGLE_CARRY],
     },
     Exercise {
@@ -1739,6 +1744,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Subtraction,
         label: "Single digits, no negatives",
         tile: false,
+        random: false,
         kinds: &[SUB_SINGLE_NO_NEG],
     },
     Exercise {
@@ -1747,6 +1753,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Subtraction,
         label: "Two digits minus one digit, with borrowing",
         tile: false,
+        random: false,
         kinds: &[SUB_DOUBLE_SINGLE_BORROW],
     },
     Exercise {
@@ -1755,6 +1762,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Multiplication,
         label: "Times 2",
         tile: true,
+        random: false,
         kinds: &times_table(2),
     },
     Exercise {
@@ -1763,6 +1771,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Multiplication,
         label: "Times 3",
         tile: true,
+        random: false,
         kinds: &times_table(3),
     },
     Exercise {
@@ -1771,6 +1780,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Multiplication,
         label: "Times 4",
         tile: true,
+        random: false,
         kinds: &times_table(4),
     },
     Exercise {
@@ -1779,6 +1789,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Multiplication,
         label: "Times 5",
         tile: true,
+        random: false,
         kinds: &times_table(5),
     },
     Exercise {
@@ -1787,6 +1798,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Multiplication,
         label: "Times 6",
         tile: true,
+        random: false,
         kinds: &times_table(6),
     },
     Exercise {
@@ -1795,6 +1807,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Multiplication,
         label: "Times 7",
         tile: true,
+        random: false,
         kinds: &times_table(7),
     },
     Exercise {
@@ -1803,6 +1816,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Multiplication,
         label: "Times 8",
         tile: true,
+        random: false,
         kinds: &times_table(8),
     },
     Exercise {
@@ -1811,6 +1825,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Multiplication,
         label: "Times 9",
         tile: true,
+        random: false,
         kinds: &times_table(9),
     },
     Exercise {
@@ -1819,6 +1834,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Multiplication,
         label: "Times 10",
         tile: true,
+        random: false,
         kinds: &times_table(10),
     },
     Exercise {
@@ -1827,6 +1843,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Multiplication,
         label: "Times 11",
         tile: true,
+        random: false,
         kinds: &times_table(11),
     },
     Exercise {
@@ -1835,6 +1852,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Multiplication,
         label: "Times 12",
         tile: true,
+        random: false,
         kinds: &times_table(12),
     },
     Exercise {
@@ -1843,6 +1861,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Multiplication,
         label: "Random",
         tile: false,
+        random: true,
         kinds: &MUL_TABLES_RANDOM,
     },
     Exercise {
@@ -1851,6 +1870,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Division,
         label: "Divide by 2",
         tile: true,
+        random: false,
         kinds: &[divide_by(2)],
     },
     Exercise {
@@ -1859,6 +1879,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Division,
         label: "Divide by 3",
         tile: true,
+        random: false,
         kinds: &[divide_by(3)],
     },
     Exercise {
@@ -1867,6 +1888,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Division,
         label: "Divide by 4",
         tile: true,
+        random: false,
         kinds: &[divide_by(4)],
     },
     Exercise {
@@ -1875,6 +1897,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Division,
         label: "Divide by 5",
         tile: true,
+        random: false,
         kinds: &[divide_by(5)],
     },
     Exercise {
@@ -1883,6 +1906,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Division,
         label: "Divide by 6",
         tile: true,
+        random: false,
         kinds: &[divide_by(6)],
     },
     Exercise {
@@ -1891,6 +1915,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Division,
         label: "Divide by 7",
         tile: true,
+        random: false,
         kinds: &[divide_by(7)],
     },
     Exercise {
@@ -1899,6 +1924,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Division,
         label: "Divide by 8",
         tile: true,
+        random: false,
         kinds: &[divide_by(8)],
     },
     Exercise {
@@ -1907,6 +1933,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Division,
         label: "Divide by 9",
         tile: true,
+        random: false,
         kinds: &[divide_by(9)],
     },
     Exercise {
@@ -1915,6 +1942,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Division,
         label: "Divide by 10",
         tile: true,
+        random: false,
         kinds: &[divide_by(10)],
     },
     Exercise {
@@ -1923,6 +1951,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Division,
         label: "Divide by 11",
         tile: true,
+        random: false,
         kinds: &[divide_by(11)],
     },
     Exercise {
@@ -1931,6 +1960,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Division,
         label: "Divide by 12",
         tile: true,
+        random: false,
         kinds: &[divide_by(12)],
     },
     Exercise {
@@ -1939,6 +1969,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Division,
         label: "Random",
         tile: false,
+        random: true,
         kinds: &DIV_TABLES_RANDOM,
     },
     Exercise {
@@ -1947,6 +1978,7 @@ const ALL_EXERCISES: &[Exercise] = &[
         skill: Skill::Mixed,
         label: "Random",
         tile: false,
+        random: true,
         kinds: &[
             ADD_SINGLE_NO_CARRY,
             SUB_SINGLE_NO_NEG,
@@ -2668,16 +2700,14 @@ async fn exercise_key(
     };
     let heat = practice_ms_today.map_or(1.0, gold::heat);
     // Likewise only a recorded, completed answer is valued by the student's pace in the
-    // exercise, and moves it; the guest's answers keep their starting value.
-    let pace_ms = match session {
-        Some(_) if complete => Some(
-            db::pace(&db, &student.id, exercise.slug)
-                .await?
-                .unwrap_or_else(|| gold::starting_pace(expected.len())),
-        ),
-        _ => None,
+    // exercise, and moves it; an answer without one, such as the first or the guest's, is
+    // paced by itself.
+    let moves_pace = session.is_some() && complete;
+    let pace = match moves_pace {
+        true => db::pace(&db, &student.id, exercise.slug).await?,
+        false => None,
     };
-    let value = gold::answer_value(pace_ms.unwrap_or_else(|| gold::starting_pace(expected.len())));
+    let value = gold::answer_value(pace, practice_ms);
     // A bonus waiting on the exercise eases the cost of wrong keys; the guest has none.
     let bonus = match session {
         Some(_) if complete => db::waiting_bonuses(&db, &student.id, db::now_ms())
@@ -2732,7 +2762,7 @@ async fn exercise_key(
                 failed,
                 gold,
                 practice_ms,
-                pace_ms: pace_ms.map(|pace_ms| gold::next_pace(pace_ms, practice_ms)),
+                pace: moves_pace.then(|| gold::next_pace(pace, practice_ms)),
             };
             db::record_answer(&db, &answered, db::now_ms()).await?;
         }
@@ -3381,9 +3411,9 @@ mod tests {
             db::AnswerTotals {
                 questions: 1,
                 clean: 0,
-                // Two digits are worth 50.5 to start, and a wrong key multiplies that by
-                // 0.8: 40.4, rounded down.
-                gold: 40,
+                // A first answer is paced by itself: 1.2 seconds plus 0.3 shown is worth
+                // 25, and a wrong key multiplies that by 0.8.
+                gold: 20,
                 mean_ms: Some(1200.0)
             }
         );
@@ -3848,7 +3878,11 @@ mod tests {
         );
 
         // Clean answers at a pace that barely moves earn half their value.
-        let pace_before = db::pace(&db, "erin", exercise.slug).await.unwrap().unwrap();
+        let pace_before = db::pace(&db, "erin", exercise.slug)
+            .await
+            .unwrap()
+            .unwrap()
+            .practice_ms;
         let again = Practice {
             questions: Some(20),
             minutes_ago: 0,
@@ -3857,8 +3891,12 @@ mod tests {
         let simulated = simulate_exercise(&db, "erin", Some(exercise.slug), &again)
             .await
             .unwrap();
-        let pace_after = db::pace(&db, "erin", exercise.slug).await.unwrap().unwrap();
-        let half = |pace_ms: f64| 20.0 * gold::answer_value(pace_ms) / 2.0;
+        let pace_after = db::pace(&db, "erin", exercise.slug)
+            .await
+            .unwrap()
+            .unwrap()
+            .practice_ms;
+        let half = |pace_ms: f64| 20.0 * gold::answer_value(None, pace_ms) / 2.0;
         let (low, high) = (
             half(pace_before.min(pace_after)) - 20.0,
             half(pace_before.max(pace_after)),
@@ -3868,6 +3906,17 @@ mod tests {
             low <= earned && earned <= high,
             "{low} <= {earned} <= {high}"
         );
+    }
+
+    #[test]
+    fn the_random_exercises_award_more_for_their_goal() {
+        let random: Vec<&str> = ALL_EXERCISES
+            .iter()
+            .filter(|exercise| exercise.random)
+            .map(|exercise| exercise.slug)
+            .collect();
+        assert_eq!(random, ["mul-random", "div-random", "random"]);
+        assert!(gold::goal_award(true) > gold::goal_award(false));
     }
 
     #[tokio::test]
@@ -3903,10 +3952,10 @@ mod tests {
                 .at_goal()
         );
         // The coach's first bonuses go to the first exercises, not times 7.
-        assert_eq!(simulated.awarded, gold::GOAL_AWARD);
+        assert_eq!(simulated.awarded, gold::goal_award(false));
         assert_eq!(
             db::gold_balance(&db, "erin").await.unwrap(),
-            i64::from(simulated.gold + gold::GOAL_AWARD)
+            i64::from(simulated.gold + gold::goal_award(false))
         );
 
         // A goal already reached awards nothing again, even after slipping back.

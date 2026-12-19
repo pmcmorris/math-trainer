@@ -67,7 +67,8 @@ Exercises practice a skill, lessons teach one, and tests measure proficiency, so
 
 ### Value answers by each student's recent pace
 Gold is paid so that a student earns a fixed amount per minute of practice before other factors, by valuing each answer from their own recent pace in the exercise, rather than by a formula meant to suit every exercise and student.
-- Only a rolling average of each student's practice time an answer in each exercise is stored, not the answer times it comes from, and each answer updates it.
+- Only a rolling average of each student's practice time an answer in each exercise is stored, with how many answers it averages, up to 10, not the answer times it comes from, and each answer updates it.
+- A student without a pace in an exercise is paced by their first answer itself, rather than by a starting value, so the first exercise pays the full rate whatever its first question.
 - Store prices are set in gold per minute of practice, which this keeps steady.
 
 ### Lead students on with bonuses a coach hands out
@@ -76,3 +77,4 @@ Gold is multiplied by bonuses that a coach gives each student once a day on the 
 - A bonus pays on completing the exercise, from the gold earned in it, rather than on each answer, so leaving an exercise unfinished earns nothing from it.
 - Only one bonus is active at a time: completing an exercise uses up the lowest waiting on it.
 - Reaching an exercise's accuracy goal awards gold once; the goals reached are stored so that letting an exercise slip back never awards it again.
+- Exercises that mix a skill's facts at random are marked as such and award twice the gold for their goal, since it takes the whole skill.
