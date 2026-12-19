@@ -1,6 +1,6 @@
 //! How much gold an answer earns:
 //!
-//! `floor(accuracy × heat × value)`
+//! `floor(accuracy × heat × rate × value)`
 //!
 //! An answer's value adapts to the student, so that answering at their own pace earns
 //! [`GOLD_PER_MINUTE`] before the other factors. Each factor is worked out by its own
@@ -30,6 +30,10 @@ const HEAT_PRACTICE_MS: f64 = 12.0 * 60_000.0;
 /// Heat added once a student has practiced [`HEAT_PRACTICE_MS`] in a day.
 const HEAT_FOR_PRACTICE: f64 = 0.5;
 
+/// The rate answers pay at in an exercise already at its accuracy goal, which students may
+/// still practice.
+const AT_GOAL_RATE: f64 = 0.5;
+
 /// Gold awarded once, the first time an exercise reaches its accuracy goal.
 pub const GOAL_AWARD: u32 = 1000;
 
@@ -38,12 +42,20 @@ pub const GOAL_AWARD: u32 = 1000;
 pub const COACH_BONUSES: [f64; 4] = [1.5, 1.5, 1.25, 1.25];
 
 /// Gold for an answer worth `value`, with `digits` digits, typed after `errors` wrong
-/// keys, by a student with `heat`, in an exercise that has a `bonus` waiting. How long the
-/// answer took plays no part beyond the student's pace, which sets `value`. A failed
-/// question earns none, which is up to the caller.
-pub fn gold_for(value: f64, digits: usize, errors: u32, heat: f64, bonus: bool) -> u32 {
+/// keys, by a student with `heat`, in an exercise that has a `bonus` waiting and is
+/// `at_goal` before the answer. How long the answer took plays no part beyond the
+/// student's pace, which sets `value`. A failed question earns none, which is up to the
+/// caller.
+pub fn gold_for(
+    value: f64,
+    digits: usize,
+    errors: u32,
+    heat: f64,
+    bonus: bool,
+    at_goal: bool,
+) -> u32 {
     let digits = digits.max(1);
-    let gold = accuracy_factor(errors, digits, bonus) * heat * value;
+    let gold = accuracy_factor(errors, digits, bonus) * heat * rate(at_goal) * value;
     gold.floor() as u32
 }
 
@@ -92,6 +104,11 @@ fn accuracy_factor(errors: u32, digits: usize, bonus: bool) -> f64 {
         errors if (errors as usize) < digits => 0.8,
         _ => 0.0,
     }
+}
+
+/// [`AT_GOAL_RATE`] in an exercise already at its accuracy goal, and 1 otherwise.
+fn rate(at_goal: bool) -> f64 {
+    if at_goal { AT_GOAL_RATE } else { 1.0 }
 }
 
 /// A student's heat, which multiplies the gold they earn, from the milliseconds they have
@@ -149,13 +166,19 @@ mod tests {
 
     #[test]
     fn gold_multiplies_the_factors_and_rounds_down() {
-        assert_eq!(gold_for(25.5, 1, 0, 1.0, false), 25);
+        assert_eq!(gold_for(25.5, 1, 0, 1.0, false, false), 25);
         // 0.8 for a wrong key, or 0.9 with a bonus waiting.
-        assert_eq!(gold_for(50.5, 2, 1, 1.0, false), 40);
-        assert_eq!(gold_for(50.5, 2, 1, 1.0, true), 45);
-        assert_eq!(gold_for(50.5, 2, 0, 1.5, false), 75);
+        assert_eq!(gold_for(50.5, 2, 1, 1.0, false, false), 40);
+        assert_eq!(gold_for(50.5, 2, 1, 1.0, true, false), 45);
+        assert_eq!(gold_for(50.5, 2, 0, 1.5, false, false), 75);
         // As many wrong keys as digits earns nothing.
-        assert_eq!(gold_for(50.5, 2, 2, 1.5, true), 0);
+        assert_eq!(gold_for(50.5, 2, 2, 1.5, true, false), 0);
+    }
+
+    #[test]
+    fn exercises_at_their_goal_pay_half() {
+        assert_eq!(gold_for(50.5, 2, 0, 1.0, false, true), 25);
+        assert_eq!(gold_for(50.5, 2, 1, 1.5, false, true), 30);
     }
 
     #[test]

@@ -66,7 +66,7 @@ Each question answered earns gold; a failed question earns none.
 The rules live in `code/math-trainer/src/gold.rs`, and the numbers below are meant to be tuned.
 
 ```
-gold = floor(accuracy × heat × value)
+gold = floor(accuracy × heat × rate × value)
 value = 1000 × pace in minutes
 pace after an answer = (60 × pace before it + the answer's practice time) / 61
 starting pace = the practice time that 0.5 + 25 × digits pays for
@@ -80,8 +80,10 @@ starting pace = the practice time that 0.5 + 25 × digits pays for
   The guest's answers keep the starting value.
 - Accuracy: 1 with no wrong keys, 0.8 with fewer wrong keys than the answer has digits (0.9 in an exercise with a bonus waiting, since the coach sends students to exercises they find hard), and 0 otherwise.
 - Heat: see below.
+- Rate: 0.5 in an exercise already at its accuracy goal (see [Exercises](#exercises)), and 1 otherwise, so students may still practice an exercise they have achieved, but earn more on those they have not.
+  It is judged before each answer, so the answer that brings an exercise to its goal pays in full, and an exercise that slips back below its goal pays in full again.
 
-For example, a student whose pace in an exercise is 1.4 seconds of practice an answer has answers worth `1000 × 1.4 / 60` = 23.3, so an answer typed cleanly earns `floor(1 × 1 × 23.3)` = 23 gold.
+For example, a student whose pace in an exercise is 1.4 seconds of practice an answer has answers worth `1000 × 1.4 / 60` = 23.3, so an answer typed cleanly earns `floor(1 × 1 × 1 × 23.3)` = 23 gold, or 11 once the exercise is at its goal.
 
 Completing an exercise also pays for the bonuses waiting on it; see [Bonuses](#bonuses).
 
@@ -91,7 +93,7 @@ Gold is awarded by hand with the `award-gold` command, such as a bonus from a pa
 It is shown in the nav bar just left of their name; during an exercise it rises as gold is earned.
 Guest practice is not recorded, so the guest has no balance.
 
-The value makes a student earn about 1000 gold per minute of practice whatever their pace or the length of the answers; accuracy and heat then move it from there. How long a single answer takes does not change what it earns.
+The value makes a student earn about 1000 gold per minute of practice whatever their pace or the length of the answers; accuracy, heat and rate then move it from there. How long a single answer takes does not change what it earns.
 A focused student working hard will earn more.
 A distracted student will earn less.
 

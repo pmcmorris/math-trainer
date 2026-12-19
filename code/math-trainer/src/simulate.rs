@@ -241,7 +241,11 @@ pub async fn simulate_exercise(
                     .await?
                     .iter()
                     .any(|bonus| bonus.exercise_slug == exercise.slug);
-                let gold = gold::gold_for(value, digits, errors, heat, bonus);
+                let at_goal = student_progress(db, student_id)
+                    .await?
+                    .of(exercise)
+                    .at_goal();
+                let gold = gold::gold_for(value, digits, errors, heat, bonus, at_goal);
                 practice_ms_today += practice_ms;
                 let answered = db::Answered {
                     question: asked(number, question),

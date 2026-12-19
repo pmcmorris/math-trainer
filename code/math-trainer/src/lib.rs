@@ -2686,12 +2686,21 @@ async fn exercise_key(
             .any(|bonus| bonus.exercise_slug == exercise.slug),
         _ => false,
     };
+    // An exercise already at its accuracy goal before this answer pays at a lower rate; the
+    // answer that brings it there still pays in full.
+    let at_goal = match session {
+        Some(_) if complete => student_progress(&db, &student.id)
+            .await?
+            .of(exercise)
+            .at_goal(),
+        _ => false,
+    };
     let gold = if failed {
         0
     } else {
         // A mistake means at least one wrong key, even if the count was lost.
         let errors = state.errors.max(u32::from(state.mistake));
-        gold::gold_for(value, expected.len(), errors, heat, bonus)
+        gold::gold_for(value, expected.len(), errors, heat, bonus, at_goal)
     };
     // The heat after this answer's practice, for the nav bar's flame.
     let heat_after = practice_ms_today.map(|today| gold::heat(today + practice_ms));
@@ -3811,6 +3820,54 @@ mod tests {
         assert!(!page.contains("Fill an exercise's bar"), "{page}");
         assert!(!page.contains("exercise-status"), "{page}");
         assert!(!page.contains("Practice next"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn exercises_at_their_goal_pay_half_for_each_answer() {
+        let db = db::open_in_memory().await.unwrap();
+        db::add_student(&db, "erin", "Erin").await.unwrap();
+        let exercise = find_exercise("mul-times-7").unwrap();
+        let practice = Practice {
+            questions: Some(100),
+            days_ago: 0,
+            minutes_ago: 30,
+            mistake_rate: 0.0,
+            seconds_per_digit: 0.6,
+            slow_facts: Vec::new(),
+            missed_facts: Vec::new(),
+        };
+        simulate_exercise(&db, "erin", Some(exercise.slug), &practice)
+            .await
+            .unwrap();
+        assert!(
+            student_progress(&db, "erin")
+                .await
+                .unwrap()
+                .of(exercise)
+                .at_goal()
+        );
+
+        // Clean answers at a pace that barely moves earn half their value.
+        let pace_before = db::pace(&db, "erin", exercise.slug).await.unwrap().unwrap();
+        let again = Practice {
+            questions: Some(20),
+            minutes_ago: 0,
+            ..practice
+        };
+        let simulated = simulate_exercise(&db, "erin", Some(exercise.slug), &again)
+            .await
+            .unwrap();
+        let pace_after = db::pace(&db, "erin", exercise.slug).await.unwrap().unwrap();
+        let half = |pace_ms: f64| 20.0 * gold::answer_value(pace_ms) / 2.0;
+        let (low, high) = (
+            half(pace_before.min(pace_after)) - 20.0,
+            half(pace_before.max(pace_after)),
+        );
+        let earned = f64::from(simulated.gold);
+        assert!(
+            low <= earned && earned <= high,
+            "{low} <= {earned} <= {high}"
+        );
     }
 
     #[tokio::test]
