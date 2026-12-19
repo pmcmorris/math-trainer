@@ -2072,6 +2072,44 @@ impl Exercise {
         self.kinds.iter().find_map(|kind| kind.answer(op, x, y))
     }
 
+    /// The CSS width that holds every question of the exercise in any layout it may be
+    /// written in, so the question, and the number pad beside it, stay put from one question
+    /// to the next. Digits and signs take `1ch` each in the question's monospace font, an
+    /// answer box `0.86em` with its margin, and the space around a sign `0.3em` a side.
+    fn question_width(&self) -> String {
+        // The most digits in a column vertically, and on one row the most digits of x and
+        // y and the most of the answer.
+        let (mut column_digits, mut row_digits, mut row_answer_digits) = (0, 0, 0);
+        for kind in self.kinds {
+            let op = kind.op();
+            for (x, y) in kind.questions() {
+                let Some(answer) = kind.answer(op, x, y) else {
+                    continue;
+                };
+                let (x_digits, y_digits) = (facts::digit_count(x), facts::digit_count(y));
+                let answer_digits = facts::digit_count(answer);
+                column_digits = column_digits.max(x_digits.max(y_digits).max(answer_digits));
+                if kind.may_use_row(op, x, y) {
+                    row_digits = row_digits.max(x_digits + y_digits);
+                    row_answer_digits = row_answer_digits.max(answer_digits);
+                }
+            }
+        }
+        // Vertically, the op and its space, then columns each as wide as an answer box.
+        let column = format!("calc(1ch + {:.2}em)", 0.3 + 0.86 * column_digits as f64);
+        if row_digits == 0 {
+            return column;
+        }
+        // On one row, the digits of x and y, the op and the equals sign with their spaces,
+        // then the answer boxes.
+        let row = format!(
+            "calc({}ch + {:.2}em)",
+            row_digits + 2,
+            0.6 * 2.0 + 0.86 * row_answer_digits as f64
+        );
+        format!("max({column}, {row})")
+    }
+
     /// How to write `x op y`: on one row at random half the time, if a kind of the
     /// exercise that asks it allows that, and otherwise vertically.
     fn layout(&self, op: Op, x: u8, y: u8) -> QuestionLayout {
@@ -2314,6 +2352,7 @@ async fn exercise(
                     // questions are instead written on one row, with an equals sign in
                     // place of the bar.
                     div."question".row[layout == QuestionLayout::Row]
+                        style={ "min-width: " (exercise.question_width()) }
                         "data-class:row"="$layout == 'row'"
                     {
                         @for (place, column) in PLACES {
@@ -4451,6 +4490,34 @@ mod tests {
         );
         assert_eq!(SUB_DOUBLE_SINGLE_BORROW.answer(Op::Subtract, 12, 5), None);
         assert_eq!(SUB_DOUBLE_SINGLE_BORROW.answer(Op::Subtract, 7, 5), None);
+    }
+
+    #[test]
+    fn the_question_is_as_wide_as_the_widest_of_its_exercise() {
+        let width = |slug: &str| find_exercise(slug).unwrap().question_width();
+        // Vertically, the op and two columns; on one row, 7 × 9 = and two answer boxes.
+        assert_eq!(
+            width("mul-times-7"),
+            "max(calc(1ch + 2.02em), calc(4ch + 2.92em))"
+        );
+        // 108 ÷ 12 = on one row, and 12 as the widest answer.
+        assert_eq!(
+            width("div-random"),
+            "max(calc(1ch + 2.88em), calc(7ch + 2.92em))"
+        );
+        // Questions worked in columns are only ever written vertically.
+        assert_eq!(width("add-double-single-carry"), "calc(1ch + 2.02em)");
+    }
+
+    #[tokio::test]
+    async fn the_exercise_page_holds_the_question_at_one_width() {
+        let db = db::open_in_memory().await.unwrap();
+        let page = exercise_page(&db, db::GUEST_ID).await;
+        let width = find_exercise("mul-times-7").unwrap().question_width();
+        assert!(
+            page.contains(&format!(r#"style="min-width: {width}""#)),
+            "{page}"
+        );
     }
 
     #[test]

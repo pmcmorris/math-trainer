@@ -19,12 +19,18 @@
     border-radius: 1rem;
     box-shadow: 0 10px 30px hsl(222 60% 3% / 0.5);
 }
-/* Columns: the op, then hundreds, tens and ones. An empty column takes no space. */
+/* Columns: the op, then hundreds, tens and ones. An empty column takes no space.
+   Always as tall as a question written vertically: three rows of digits and the bar.
+   The page sets a width that holds every question of the exercise, so the question,
+   and the number pad, stay put whichever way each question is written. */
 .question {
     display: inline-grid;
     grid-template-columns: auto auto auto auto;
     justify-items: center;
     align-items: center;
+    justify-content: center;
+    align-content: center;
+    min-height: calc(3 * 1.2em + 0.3em + 3px);
     font-size: 3rem;
     font-family: monospace;
     line-height: 1.2;
@@ -183,6 +189,9 @@
    for the pad below it. */
 @media (orientation: portrait) and (max-width: 30rem) {
     .practice { margin: 1rem auto; gap: 1rem; }
-    .practice .card { padding: 1.25rem 2rem; }
+    .practice .card { padding: 1.25rem 1.5rem; }
     .practice .question-number { margin-bottom: 1rem; }
+    /* Small enough that the widest question written on one row, such as 108 ÷ 12 = 9,
+       fits a phone's width. */
+    .practice .question { font-size: min(3rem, 9.5vw); }
 }

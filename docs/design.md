@@ -32,6 +32,8 @@ A question is written vertically, like a sum on paper, with the digits lined up 
 Questions that test a single fact, in single-digit addition and subtraction, the times tables and division, are instead written on one row half the time, at random, such as `7 × 8 = 56`, so students learn to read both.
 Questions worked in columns are always written vertically.
 A question on one row is typed as it reads, left to right, so only questions whose answers are typed that way already, or have one digit, may be written on one row.
+The question keeps one size through an exercise, as tall as a question written vertically and as wide as the widest of the exercise's questions either way, so the card and the number pad beside or below it never move from one question to the next.
+On narrow screens held upright the question is smaller, so the widest, such as `108 ÷ 12 = 9` on one row, still fits.
 
 Answer digits are typed one at a time, in the op's typing order; a wrong key is shown briefly in red and lowers the gold the question earns.
 So that pressing every key until one is right earns nothing, a question allows `floor(digits × 1.5) + 1` wrong keys: 2 for a one-digit answer, 4 for two digits, 5 for three.
